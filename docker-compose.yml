@@ -1,3 +1,21 @@
+x-backend-env: &backend-env
+  DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-inofra}:${POSTGRES_PASSWORD:-inofra}@postgres:5432/${POSTGRES_DB:-inofra}
+  REDIS_URL: redis://redis:6379/0
+  QDRANT_URL: http://qdrant:6333
+  FASTEMBED_CACHE_PATH: /var/cache/fastembed
+  AUTH_MODE: ${AUTH_MODE:-standalone}
+  GATEWAY_SHARED_SECRET: ${GATEWAY_SHARED_SECRET:-}
+  WEBHOOK_ENCRYPTION_KEYS: ${WEBHOOK_ENCRYPTION_KEYS:-}
+  BOOTSTRAP_ADMIN_API_KEY: ${BOOTSTRAP_ADMIN_API_KEY:-}
+  PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8000}
+  INOFRA_CONTACT_EMAIL: ${INOFRA_CONTACT_EMAIL:-alerts@inofra.local}
+  METRICS_BEARER_TOKEN: ${METRICS_BEARER_TOKEN:-}
+  CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://localhost:8080,http://localhost}
+  EMBEDDING_MODEL_ID: ${EMBEDDING_MODEL_ID:-BAAI/bge-small-en-v1.5}
+  RERANKER_MODEL_ID: ${RERANKER_MODEL_ID:-Xenova/ms-marco-MiniLM-L-6-v2}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  GEMINI_MODEL_ID: ${GEMINI_MODEL_ID:-gemini-2.5-flash}
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -10,6 +28,7 @@ services:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    mem_limit: 512m
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-inofra} -d ${POSTGRES_DB:-inofra}"]
       interval: 5s
@@ -25,6 +44,7 @@ services:
       - "6379:6379"
     volumes:
       - redis_data:/data
+    mem_limit: 256m
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -40,6 +60,7 @@ services:
       - "6334:6334"
     volumes:
       - qdrant_data:/qdrant/storage
+    mem_limit: 512m
     healthcheck:
       test:
         [
@@ -51,7 +72,141 @@ services:
       retries: 12
       start_period: 10s
 
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+      target: slim
+    profiles: ["full"]
+    command: ["sh", "-c", "alembic upgrade head && uvicorn api.main:create_app --factory --host 0.0.0.0 --port 8000"]
+    environment:
+      <<: *backend-env
+    ports:
+      - "8000:8000"
+    volumes:
+      - fastembed_cache:/var/cache/fastembed
+    mem_limit: 1024m
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  probe_worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+      target: browser
+    profiles: ["full"]
+    command: ["python", "-m", "workers.runner", "probe"]
+    init: true
+    shm_size: "1gb"
+    environment:
+      <<: *backend-env
+    volumes:
+      - fastembed_cache:/var/cache/fastembed
+    mem_limit: 1536m
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+
+  poller_worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+      target: browser
+    profiles: ["full"]
+    command: ["python", "-m", "workers.runner", "poller"]
+    init: true
+    shm_size: "1gb"
+    environment:
+      <<: *backend-env
+    mem_limit: 1536m
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  matcher_worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+      target: ml
+    profiles: ["full"]
+    command: ["python", "-m", "workers.runner", "matcher"]
+    environment:
+      <<: *backend-env
+      ONNX_EXECUTOR_WORKERS: "2"
+    volumes:
+      - fastembed_cache:/var/cache/fastembed
+    mem_limit: 1536m
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+
+  stream_worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+      target: slim
+    profiles: ["full"]
+    command: ["python", "-m", "workers.runner", "stream"]
+    environment:
+      <<: *backend-env
+    mem_limit: 512m
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  delivery_worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+      target: slim
+    profiles: ["full"]
+    command: ["python", "-m", "workers.runner", "delivery"]
+    environment:
+      <<: *backend-env
+    mem_limit: 512m
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    profiles: ["full"]
+    ports:
+      - "8080:80"
+    mem_limit: 256m
+    depends_on:
+      api:
+        condition: service_healthy
+
 volumes:
   postgres_data:
   redis_data:
   qdrant_data:
+  fastembed_cache:
