@@ -1,0 +1,126 @@
+"""Application configuration with fail-fast startup validation."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Literal
+from urllib.parse import urlparse
+
+from cryptography.fernet import Fernet, MultiFernet
+from pydantic import field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Runtime settings loaded from environment variables / .env."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=True,
+    )
+
+    # Infrastructure
+    DATABASE_URL: str = "postgresql+asyncpg://inofra:inofra@localhost:5432/inofra"
+    REDIS_URL: str = "redis://localhost:6379/0"
+    QDRANT_URL: str = "http://localhost:6333"
+
+    # Local caches
+    FASTEMBED_CACHE_PATH: str = r"D:\web-tracker\.cache\fastembed"
+    PLAYWRIGHT_BROWSERS_PATH: str = r"D:\web-tracker\.cache\playwright"
+    UV_CACHE_DIR: str = r"D:\web-tracker\.cache\uv"
+
+    # Security & Auth (fail-fast startup validation)
+    AUTH_MODE: Literal["standalone", "gateway"] = "standalone"
+    GATEWAY_SHARED_SECRET: str = ""
+    WEBHOOK_ENCRYPTION_KEYS: str = ""
+    BOOTSTRAP_ADMIN_API_KEY: str = ""
+    PUBLIC_BASE_URL: str = "http://localhost:8000"
+    INOFRA_CONTACT_EMAIL: str = "alerts@inofra.local"
+    METRICS_BEARER_TOKEN: str = ""
+    CORS_ORIGINS: str = "http://localhost:5173"
+
+    # ML / LLM Models & Thresholds
+    EMBEDDING_MODEL_ID: str = "BAAI/bge-small-en-v1.5"
+    RERANKER_MODEL_ID: str = "Xenova/ms-marco-MiniLM-L-6-v2"
+    GEMINI_API_KEY: str = ""
+    GEMINI_MODEL_ID: str = "gemini-2.5-flash"
+
+    TIER1_COSINE_THRESHOLD: float = 0.42
+    TIER1_QUERY_LIMIT: int = 1000
+    TIER1_HNSW_EF: int = 512
+    TIER2_PASS_THRESHOLD: float = 0.65
+    TIER2_AMBIGUOUS_LOW: float = 0.35
+    STORY_CLUSTER_COSINE_THRESHOLD: float = 0.88
+    STORY_CLUSTER_WINDOW_HOURS: int = 72
+    SECTION_ROUTE_THRESHOLD: float = 0.38
+    MAX_LASTMOD_DIFFS_PER_POLL: int = 25
+    ONNX_EXECUTOR_WORKERS: int = 2
+    CPU_EXECUTOR_WORKERS: int = 4
+
+    @field_validator("WEBHOOK_ENCRYPTION_KEYS")
+    @classmethod
+    def _validate_webhook_encryption_keys(cls, value: str) -> str:
+        raw_keys = [part.strip() for part in value.split(",") if part.strip()]
+        if not raw_keys:
+            raise ValueError(
+                "WEBHOOK_ENCRYPTION_KEYS must contain at least one valid Fernet key"
+            )
+        for key in raw_keys:
+            try:
+                Fernet(key.encode("ascii"))
+            except Exception as exc:
+                raise ValueError(f"Invalid Fernet key in WEBHOOK_ENCRYPTION_KEYS: {exc}") from exc
+        return ",".join(raw_keys)
+
+    @field_validator("INOFRA_CONTACT_EMAIL")
+    @classmethod
+    def _validate_contact_email(cls, value: str) -> str:
+        email = value.strip()
+        if not email or "@" not in email:
+            raise ValueError("INOFRA_CONTACT_EMAIL must be a valid non-empty email address")
+        local, _, domain = email.partition("@")
+        if not local or not domain or "." not in domain:
+            raise ValueError("INOFRA_CONTACT_EMAIL must contain a valid domain")
+        return email
+
+    @field_validator("PUBLIC_BASE_URL")
+    @classmethod
+    def _validate_public_base_url(cls, value: str) -> str:
+        url = value.strip().rstrip("/")
+        parsed = urlparse(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("PUBLIC_BASE_URL must be a valid http:// or https:// URL")
+        return url
+
+    @model_validator(mode="after")
+    def _validate_gateway_secret(self) -> Settings:
+        if self.AUTH_MODE == "gateway" and not self.GATEWAY_SHARED_SECRET.strip():
+            raise ValueError(
+                "GATEWAY_SHARED_SECRET is required when AUTH_MODE is set to 'gateway'"
+            )
+        return self
+
+    def build_multifernet(self) -> MultiFernet:
+        """Return a MultiFernet instance supporting zero-downtime key rotation."""
+        fernets = [
+            Fernet(key.strip().encode("ascii"))
+            for key in self.WEBHOOK_ENCRYPTION_KEYS.split(",")
+            if key.strip()
+        ]
+        return MultiFernet(fernets)
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+
+    @property
+    def user_agent(self) -> str:
+        return f"InofraTracker/1.0 (+mailto:{self.INOFRA_CONTACT_EMAIL})"
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return cached runtime Settings instance."""
+    return Settings()

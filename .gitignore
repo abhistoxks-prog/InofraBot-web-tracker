@@ -1,0 +1,23 @@
+# Local caches (kept inside project root)
+.cache/
+.venv/
+.env
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Node / Frontend
+web/node_modules/
+web/dist/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
