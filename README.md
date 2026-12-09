@@ -146,7 +146,6 @@ docker compose --profile full up -d --build
 | `BOOTSTRAP_ADMIN_API_KEY` | Recommended | — | Initial admin Bearer key created on startup |
 | `AUTH_MODE` | No | `standalone` | `standalone` (Bearer keys) or `gateway` (HMAC gateway headers) |
 | `PUBLIC_BASE_URL` | No | `http://localhost:8000` | Public callback URL for WebSub hubs |
-| `INOFRA_CONTACT_EMAIL` | No | `alerts@example.com` | Contact email used in polite `User-Agent` headers |
 | `GEMINI_API_KEY` | Optional | `""` | Enables optional Tier-3 LLM verification for `complex_rule` topics |
 | `CORS_ORIGINS` | No | `http://localhost:5173` | Comma-separated allowed frontend origins |
 
