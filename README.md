@@ -1,6 +1,6 @@
 <div align="center">
 
-# Semantic Web-Tracker
+# Inofrabot Web-Tracker
 
 **Real-Time Event-Driven Web Monitoring, Smart Domain Mapping & Semantic Topic Routing**
 
