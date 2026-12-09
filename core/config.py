@@ -26,7 +26,7 @@ class Settings(BaseSettings):
     )
 
     # Infrastructure
-    DATABASE_URL: str = "postgresql+asyncpg://inofra:inofra@localhost:5432/inofra"
+    DATABASE_URL: str = "postgresql+asyncpg://tracker:CHANGE_ME_DB_PASSWORD@localhost:5432/web_tracker"
     REDIS_URL: str = "redis://localhost:6379/0"
     QDRANT_URL: str = "http://localhost:6333"
 
@@ -41,7 +41,7 @@ class Settings(BaseSettings):
     WEBHOOK_ENCRYPTION_KEYS: str = ""
     BOOTSTRAP_ADMIN_API_KEY: str = ""
     PUBLIC_BASE_URL: str = "http://localhost:8000"
-    INOFRA_CONTACT_EMAIL: str = "alerts@inofra.local"
+    INOFRA_CONTACT_EMAIL: str = "alerts@example.com"
     METRICS_BEARER_TOKEN: str = ""
     CORS_ORIGINS: str = "http://localhost:5173"
 
@@ -136,7 +136,7 @@ class Settings(BaseSettings):
 
     @property
     def user_agent(self) -> str:
-        return f"InofraTracker/1.0 (+mailto:{self.INOFRA_CONTACT_EMAIL})"
+        return f"WebTracker/1.0 (+mailto:{self.INOFRA_CONTACT_EMAIL})"
 
 
 @lru_cache(maxsize=1)
