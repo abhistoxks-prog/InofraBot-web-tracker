@@ -253,3 +253,9 @@ npm --prefix web run lint
 npm --prefix web run test
 npm --prefix web run build
 ```
+
+---
+
+## License
+
+This project is open-sourced under the [MIT License](./LICENSE).
