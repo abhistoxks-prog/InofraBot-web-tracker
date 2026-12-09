@@ -16,6 +16,33 @@
 
 ---
 
+## Control Plane Preview
+
+<p align="center">
+  <img src="./docs/images/auto-track-dashboard.png" alt="Auto-Track Dashboard and Manager Agent" width="100%" />
+  <br />
+  <em>Main <strong>Auto-Track</strong> workspace with past-detection lookback controls, live update feed, and non-destructive <strong>Manager Agent</strong> auditing.</em>
+</p>
+
+<details>
+<summary>More Screenshots — Semantic Topics, Source Packs &amp; Signed Webhooks</summary>
+
+<p align="center">
+  <img src="./docs/images/topics-create.png" alt="Create Semantic Topic" width="100%" />
+  <br />
+  <em>Create semantic topics with prompts, required/negative keywords, sensitivity presets, and optional Tier-3 verification.</em>
+</p>
+
+<p align="center">
+  <img src="./docs/images/packs-and-webhooks.png" alt="Reusable Source Packs and Signed Outbound Webhooks" width="100%" />
+  <br />
+  <em>Bundle sources/domains into reusable packs and register MultiFernet-encrypted HMAC-SHA256 webhooks.</em>
+</p>
+
+</details>
+
+---
+
 ## Why Use This?
 
 Most web trackers either poll every page with a slow headless browser or require brittle CSS selectors for every site. This system solves both:
