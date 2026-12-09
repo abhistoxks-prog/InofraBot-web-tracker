@@ -1,6 +1,6 @@
 <div align="center">
 
-# Inofra Web-Tracker
+# Semantic Web-Tracker
 
 **Real-Time Event-Driven Web Monitoring, Smart Domain Mapping & Semantic Topic Routing**
 
@@ -10,19 +10,19 @@
 [![ONNX Local ML](https://img.shields.io/badge/ONNX-Local%203--Tier%20Brain-7C3AED?style=flat-square)](https://onnxruntime.ai/)
 [![Docker Ready](https://img.shields.io/badge/Docker-Full%20Stack-2496ED?style=flat-square&logo=docker&logoColor=white)](./docker-compose.yml)
 
-*Give Inofra a topic prompt and any URL or domain. Its deterministic **Manager Agent** plans the cheapest reliable detection strategy (`L1 → L7`), filters updates with a **local ONNX 3-tier semantic brain**, and delivers exact page URLs via **live SSE** and **HMAC-signed webhooks**.*
+*Give the tracker a topic prompt and any URL or domain. Its deterministic **Manager Agent** plans the best detection strategy, filters updates with a **local semantic engine**, and delivers matching page URLs via **live SSE** and **HMAC-signed webhooks**.*
 
 </div>
 
 ---
 
-## Why Inofra?
+## Why Use This?
 
-Most web trackers either poll every page with a slow, expensive headless browser or require brittle CSS selectors for every site. Inofra solves both:
+Most web trackers either poll every page with a slow headless browser or require brittle CSS selectors for every site. This system solves both:
 
-1. **Zero-Waste Strategy Planning:** Automatically routes aggregators/feeds directly through a 7-layer capability ladder, or maps bare root domains once and activates *only* sections semantically relevant to your topics (`DORMANT ↔ ACTIVE`).
-2. **Local-First Semantic Brain:** Runs fast local ONNX bi-encoder + cross-encoder models (`fastembed`) + Aho-Corasick keyword matching so routine tracking costs **zero external LLM quota**—even at scale.
-3. **Non-Destructive Manager Agent:** A deterministic supervisor audits all workers, Redis Streams queues, DLQs, and degraded sources every 30s, safely re-probes failing sources, and generates 24h **Daily Digests** without ever deleting DB data or purging queues.
+1. **Zero-Waste Strategy Planning:** Automatically routes aggregators/feeds directly through a multi-layer capability ladder, or maps bare root domains once and activates *only* sections semantically relevant to your topics (`DORMANT ↔ ACTIVE`).
+2. **Local-First Semantic Matching:** Runs fast local ONNX embeddings + reranking + multi-keyword matching so routine tracking costs **zero external LLM quota**—even at scale.
+3. **Non-Destructive Manager Agent:** A deterministic supervisor audits workers, queues, DLQs, and degraded sources every 30s, safely re-probes failing sources, and generates 24h **Daily Digests** without ever deleting DB data or purging queues.
 4. **Production Security Built-In:** IP-pinned SSRF protection (prevents DNS rebinding), `MultiFernet` secret rotation, fail-closed WebSub HMAC verification, per-tenant rate limits, and `FOR UPDATE SKIP LOCKED` multi-replica polling leases.
 
 ---
@@ -35,13 +35,13 @@ flowchart TB
     App["Your App / AI Agent"] -->|POST /v1/track| API
 
     API --> PG[("Postgres 16\nTenants, Topics, Domains,\nSources, SeenItems, Clusters")]
-    API --> Redis[("Redis 7 Streams\nprobe_jobs · raw_sightings\nscrape_triggers · match_events")]
-    API --> Qdrant[("Qdrant Vector DB\n384-d Topic & Section Vectors")]
+    API --> Redis[("Redis 7 Streams\nJob Queues & Live Pub/Sub")]
+    API --> Qdrant[("Qdrant Vector DB\nTopic & Section Vectors")]
 
     Redis --> Manager["Manager Worker\n(30s Audit + Daily Digest)"]
     Redis --> Probe["Probe Worker\n(Domain Map + 7-Layer Probe)"]
     Redis --> Poller["Poller Worker\n(Concurrent Adaptive Polling)"]
-    Redis --> Matcher["Matcher Worker\n(3-Tier ONNX + StoryCluster)"]
+    Redis --> Matcher["Matcher Worker\n(Local ONNX + StoryCluster)"]
     Redis --> Stream["Stream Worker\n(L1 SSE / WebSocket Feeds)"]
     Redis --> Delivery["Delivery Worker\n(Signed Webhooks + Circuit Breaker)"]
 
@@ -64,7 +64,7 @@ flowchart TB
   - Surfaces live **Incidents** (with root cause + suggested fix) and **24h Daily Digest Reports**.
 
 ### 2. 7-Layer Capability Waterfall (`L1 → L7`)
-When probing any source, Inofra stops at the **cheapest, fastest layer** that works:
+When probing any source, the engine stops at the **cheapest, fastest layer** that works:
 
 | Layer | Method | Best For |
 |---|---|---|
@@ -76,16 +76,16 @@ When probing any source, Inofra stops at the **cheapest, fastest layer** that wo
 | **L6** | HTML JSON-LD / `PAGE_DIFF` | Static pages & structured metadata |
 | **L7** | Headless Playwright Chromium | JS-rendered pages requiring full browser execution |
 
-### 3. 3-Tier Local Semantic Brain & Story Clustering
-- **Tier 1 (Recall):** Aho-Corasick multi-keyword index + Qdrant 384-d cosine search (`BAAI/bge-small-en-v1.5`).
-- **Tier 2 (Precision):** Local ONNX cross-encoder reranker (`Xenova/ms-marco-MiniLM-L-6-v2`) with a fast-pass guard that rejects `0.0000` false positives.
-- **Tier 3 (Optional Complex Rules):** Optional Gemini verifier (`GEMINI_API_KEY`) with per-tenant daily quotas and fail-closed error handling.
-- **Atomic Deduplication & Story Clustering:** Redis Lua scripts deduplicate cross-source sightings into `StoryCluster` events (`NEW_STORY`, `STORY_CORROBORATED`, `PAGE_CHANGED`).
+### 3. 3-Tier Semantic Brain & Story Clustering
+- **Tier 1 (Recall):** Multi-keyword Aho-Corasick index + Qdrant vector cosine search.
+- **Tier 2 (Precision):** Local ONNX cross-encoder reranker with a fast-pass guard that rejects `0.0000` false positives.
+- **Tier 3 (Optional Complex Rules):** Optional LLM verifier (`GEMINI_API_KEY`) with per-tenant daily quotas and fail-closed error handling.
+- **Atomic Deduplication & Story Clustering:** Deduplicates cross-source sightings into `StoryCluster` events (`NEW_STORY`, `STORY_CORROBORATED`, `PAGE_CHANGED`).
 
 ### 4. Minimal White Control Plane UI (`web/`)
 Built with **React 19, Vite, Tailwind CSS v4, Radix UI, and TanStack Query**:
 - **Auto-Track (Main Workspace):** Enter a topic + URL/domain + past lookback timer (`Live only`, `24h`, `72h`, `7d`, or custom hours), toggle optional domain auto-discovery, and view live detections with clickable page URLs.
-- **Live Queue Monitor:** Header modal showing real-time counts and payloads across all 4 Redis Streams with 1-click job removal or queue clearing.
+- **Live Queue Monitor:** Header modal showing real-time counts and payloads across all worker streams with 1-click job removal or queue clearing.
 - **Manager Agent & Daily Digest:** Live incident alerts, **Audit Now**, and **24h Daily Report** modal.
 - **Advanced Tabs:** `Radar Feed`, `Topics & Packs` (with outbound webhooks), `Domain Map` (7-layer probe trace + section grid), and `Health & DLQ` (5/5 worker heartbeats, source controls, DLQ replay).
 
@@ -170,7 +170,7 @@ docker compose --profile full up -d --build
 | `BOOTSTRAP_ADMIN_API_KEY` | Recommended | — | Initial admin Bearer key created on startup |
 | `AUTH_MODE` | No | `standalone` | `standalone` (Bearer keys) or `gateway` (HMAC gateway headers) |
 | `PUBLIC_BASE_URL` | No | `http://localhost:8000` | Public callback URL for WebSub hubs |
-| `INOFRA_CONTACT_EMAIL` | No | `alerts@inofra.local` | Used in polite `User-Agent` headers (e.g. SEC EDGAR) |
+| `INOFRA_CONTACT_EMAIL` | No | `alerts@example.com` | Contact email used in polite `User-Agent` headers |
 | `GEMINI_API_KEY` | Optional | `""` | Enables optional Tier-3 LLM verification for `complex_rule` topics |
 | `CORS_ORIGINS` | No | `http://localhost:5173` | Comma-separated allowed frontend origins |
 
@@ -196,12 +196,12 @@ curl -X POST http://localhost:8000/v1/track \
 2. Subscribe: `new EventSource("/v1/events/stream?ticket=<ticket>")` and listen for `event: match`.
 
 ### 3. Verify Signed Outbound Webhooks
-Register a webhook via `POST /v1/webhooks`. Every delivery includes `X-Inofra-Timestamp` and `X-Inofra-Signature` (`sha256=<hex>` over `"{timestamp}.{raw_body}"`):
+Register a webhook via `POST /v1/webhooks`. Every delivery includes a timestamp header and HMAC-SHA256 signature (`sha256=<hex>` over `"{timestamp}.{raw_body}"`):
 
 ```python
 import hashlib, hmac
 
-def verify_inofra_webhook(secret: str, timestamp: str, raw_body: bytes, signature_header: str) -> bool:
+def verify_webhook(secret: str, timestamp: str, raw_body: bytes, signature_header: str) -> bool:
     signed_payload = f"{timestamp}.".encode() + raw_body
     expected = "sha256=" + hmac.new(secret.encode(), signed_payload, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected, signature_header)
@@ -209,7 +209,7 @@ def verify_inofra_webhook(secret: str, timestamp: str, raw_body: bytes, signatur
 
 ---
 
-## Customizing & Extending Inofra
+## Customizing & Extending
 
 Because `core/` depends only on `typing.Protocol` interfaces in [`core/ports/`](./core/ports/), you can extend or swap any integration without touching core domain logic:
 
