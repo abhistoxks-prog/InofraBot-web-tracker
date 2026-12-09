@@ -1,7 +1,8 @@
-"""Cross-platform one-command setup script for Semantic Web-Tracker.
+"""Cross-platform one-command setup script for Inofrabot Web-Tracker.
 
 Usage:
-    python scripts/setup.py
+    python scripts/setup.py           # Local dev: generate .env + install deps
+    python scripts/setup.py --docker  # Full stack: generate .env + build & start Docker stack
     python scripts/setup.py --skip-install
 """
 
@@ -24,17 +25,18 @@ def _generate_fernet_key() -> str:
     return base64.urlsafe_b64encode(os.urandom(32)).decode("ascii")
 
 
-def _check_tools() -> None:
+def _check_tools(*, docker_only: bool = False) -> None:
     print("[1/3] Checking prerequisites...")
-    missing: list[str] = []
-    for tool in ("docker", "uv", "npm"):
-        if shutil.which(tool) is None:
-            missing.append(tool)
+    required = ("docker",) if docker_only else ("docker", "uv", "npm")
+    missing = [tool for tool in required if shutil.which(tool) is None]
     if missing:
         print(f"  WARNING: Missing tools on PATH: {', '.join(missing)}")
-        print("  Install Docker Desktop, uv (https://docs.astral.sh/uv/), and Node.js 20+.")
+        if docker_only:
+            print("  Install Docker Desktop / Docker Engine with Compose.")
+        else:
+            print("  Install Docker Desktop, uv (https://docs.astral.sh/uv/), and Node.js 20+.")
     else:
-        print("  All prerequisites found (docker, uv, npm).")
+        print(f"  All prerequisites found ({', '.join(required)}).")
 
 
 def _create_env_file() -> str | None:
@@ -83,8 +85,23 @@ def _install_dependencies() -> None:
             sys.exit(res.returncode)
 
 
+def _start_docker_stack() -> None:
+    print("[3/3] Starting full Docker stack (Postgres, Redis, Qdrant, API, Workers, UI)...")
+    cmd = ["docker", "compose", "--profile", "full", "up", "-d", "--build"]
+    print(f"  Running: {' '.join(cmd)}")
+    res = subprocess.run(cmd, cwd=REPO_ROOT, check=False)
+    if res.returncode != 0:
+        print(f"  ERROR: Docker Compose failed ({res.returncode}).")
+        sys.exit(res.returncode)
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Set up Semantic Web-Tracker locally.")
+    parser = argparse.ArgumentParser(description="Set up Inofrabot Web-Tracker in one command.")
+    parser.add_argument(
+        "--docker",
+        action="store_true",
+        help="Generate .env and launch the full Docker Compose stack immediately.",
+    )
     parser.add_argument(
         "--skip-install",
         action="store_true",
@@ -92,9 +109,11 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    _check_tools()
+    _check_tools(docker_only=args.docker)
     admin_key = _create_env_file()
-    if not args.skip_install:
+    if args.docker:
+        _start_docker_stack()
+    elif not args.skip_install:
         _install_dependencies()
     else:
         print("[3/3] Skipped dependency installation (--skip-install).")
@@ -102,10 +121,13 @@ def main() -> None:
     print("\nSetup complete!")
     if admin_key:
         print(f"\n  Your Admin API Key (save this):  {admin_key}\n")
-    print("Next steps:")
-    print("  • Local dev (Windows):  .\\start-backend.ps1 -WithWeb")
-    print("  • Full Docker stack:    docker compose --profile full up -d --build")
-    print("  • Open UI:              http://localhost:5173 (local) or :8080 (Docker)")
+    if args.docker:
+        print("  • Open UI:  http://localhost:8080")
+    else:
+        print("Next steps:")
+        print("  • Start local stack (Windows):  .\\start-backend.ps1 -WithWeb")
+        print("  • Or start full Docker stack:   docker compose --profile full up -d --build")
+        print("  • Open UI:                      http://localhost:5173 (local) or :8080 (Docker)")
 
 
 if __name__ == "__main__":

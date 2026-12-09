@@ -91,42 +91,32 @@ Built with **React 19, Vite, Tailwind CSS v4, Radix UI, and TanStack Query**:
 
 ---
 
-## Quick Local Setup (2 Steps)
+## One-Command Setup
 
-**Prerequisites:** Python `3.11+`, [`uv`](https://docs.astral.sh/uv/), Node.js `20+`, and Docker Desktop.
-
-### 1. Clone & Run the One-Command Installer
-```powershell
-git clone https://github.com/abhistoxks-prog/InofraBot-web-tracker.git
-cd InofraBot-web-tracker
-python scripts/setup.py
-```
-`scripts/setup.py` automatically:
-- Generates `.env` with fresh random encryption, Admin API, and Metrics keys (and prints your Admin API key once).
-- Installs Python dependencies, Playwright Chromium, and React frontend packages.
-
-### 2. Start Everything
-```powershell
-# Windows (boots Docker infra, runs DB migrations, starts API + 6 workers + React UI)
-.\start-backend.ps1 -WithWeb
-```
-
-<details>
-<summary>Linux / macOS Manual Startup Commands</summary>
+### Option A — Full Stack in 1 Command (Docker — Recommended)
+Requires only **Python 3.11+** and **Docker Desktop / Docker Engine**:
 
 ```bash
-docker compose --profile infra up -d --wait
-uv run alembic upgrade head
-uv run uvicorn api.main:create_app --factory --host 127.0.0.1 --port 8000 &
-for role in probe poller matcher stream delivery manager; do
-  uv run python -m workers.runner "$role" &
-done
-npm --prefix web run dev
+git clone https://github.com/abhistoxks-prog/InofraBot-web-tracker.git
+cd InofraBot-web-tracker
+python scripts/setup.py --docker
 ```
 
-</details>
+That single command checks Docker, generates `.env` with fresh random encryption/admin keys (printed once in your terminal), builds the images, and starts Postgres, Redis, Qdrant, the API, all 6 workers, and the UI.
 
-Open **`http://localhost:5173`**, paste the **Admin API Key** printed by `setup.py` into the top-right bar, and click **Connect**.
+Open **`http://localhost:8080`**, paste the printed **Admin API Key** into the top-right bar, and click **Connect**.
+
+---
+
+### Option B — Local Dev Mode (Hot Reload)
+Requires Python `3.11+`, [`uv`](https://docs.astral.sh/uv/), Node.js `20+`, and Docker Desktop:
+
+```powershell
+python scripts/setup.py          # Generates .env + installs Python, Playwright & Web deps
+.\start-backend.ps1 -WithWeb     # Starts infra, runs migrations, launches API, workers & UI
+```
+
+Open **`http://localhost:5173`**, paste the printed **Admin API Key**, and click **Connect**.
 
 ---
 
