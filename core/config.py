@@ -106,6 +106,13 @@ class Settings(BaseSettings):
             raise ValueError("PUBLIC_BASE_URL must be a valid http:// or https:// URL")
         return url
 
+    @field_validator("BOOTSTRAP_ADMIN_API_KEY")
+    @classmethod
+    def _reject_placeholder_admin_key(cls, value: str) -> str:
+        if value.strip().startswith("CHANGE_ME"):
+            raise ValueError("BOOTSTRAP_ADMIN_API_KEY must not use the example placeholder value")
+        return value
+
     @model_validator(mode="after")
     def _validate_gateway_secret(self) -> Settings:
         if self.AUTH_MODE == "gateway" and not self.GATEWAY_SHARED_SECRET.strip():

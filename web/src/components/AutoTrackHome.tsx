@@ -41,6 +41,7 @@ import {
   useSourcesQuery,
   useTopicsQuery,
 } from "../lib/queries";
+import { isSafeHttpUrl } from "../lib/utils";
 import { ManagerAuditCard } from "./ManagerAuditCard";
 import { Switch } from "./ui/primitives";
 
@@ -671,25 +672,37 @@ export function AutoTrackHome({
                       </span>
                     </div>
 
-                    <a
-                      href={ev.canonical_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="mt-2.5 block text-sm font-semibold text-zinc-950 transition group-hover:text-sky-700"
-                    >
-                      {ev.title || ev.canonical_url}
-                    </a>
-
-                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                    {isSafeHttpUrl(ev.canonical_url) ? (
                       <a
                         href={ev.canonical_url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex max-w-full items-center gap-1.5 truncate rounded-full border border-zinc-200 bg-zinc-50 px-3 py-1 font-mono text-[11px] text-sky-700 hover:border-sky-300 hover:bg-sky-50"
+                        className="mt-2.5 block text-sm font-semibold text-zinc-950 transition group-hover:text-sky-700"
                       >
-                        <ExternalLink className="h-3 w-3 shrink-0" />
-                        <span className="truncate">{ev.canonical_url}</span>
+                        {ev.title || ev.canonical_url}
                       </a>
+                    ) : (
+                      <span className="mt-2.5 block text-sm font-semibold text-zinc-950">
+                        {ev.title || ev.canonical_url}
+                      </span>
+                    )}
+
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                      {isSafeHttpUrl(ev.canonical_url) ? (
+                        <a
+                          href={ev.canonical_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex max-w-full items-center gap-1.5 truncate rounded-full border border-zinc-200 bg-zinc-50 px-3 py-1 font-mono text-[11px] text-sky-700 hover:border-sky-300 hover:bg-sky-50"
+                        >
+                          <ExternalLink className="h-3 w-3 shrink-0" />
+                          <span className="truncate">{ev.canonical_url}</span>
+                        </a>
+                      ) : (
+                        <span className="inline-flex max-w-full items-center gap-1.5 truncate rounded-full border border-zinc-200 bg-zinc-50 px-3 py-1 font-mono text-[11px] text-zinc-500">
+                          <span className="truncate">{ev.canonical_url}</span>
+                        </span>
+                      )}
 
                       <div className="flex items-center gap-1">
                         <button

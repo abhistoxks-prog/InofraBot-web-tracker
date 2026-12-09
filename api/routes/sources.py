@@ -135,7 +135,7 @@ async def probe_source(
     except SSRFError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"Unsafe source URL: {exc}",
+            detail="Target URL resolves to a disallowed or unreachable address",
         ) from exc
 
     try:
@@ -170,10 +170,13 @@ async def probe_source(
             detail="Cannot probe another tenant's private source",
         )
     if not created:
+        can_mutate = (
+            auth.role == TenantRole.ADMIN or source.owner_tenant_id == auth.tenant_id
+        )
         updates: dict[str, object] = {}
         if source.status == SourceStatus.DORMANT:
             updates["status"] = SourceStatus.PROBING
-        if body.emit_recent_hours > 0:
+        if body.emit_recent_hours > 0 and can_mutate:
             updates.update(
                 {
                     "emit_recent_hours": body.emit_recent_hours,
@@ -215,7 +218,7 @@ async def create_source(
     except SSRFError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"Unsafe source URL: {exc}",
+            detail="Target URL resolves to a disallowed or unreachable address",
         ) from exc
 
     try:

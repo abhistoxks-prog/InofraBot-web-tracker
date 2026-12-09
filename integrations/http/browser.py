@@ -98,6 +98,8 @@ class PlaywrightBrowserAdapter:
         try:
             page = await context.new_page()
             await page.route("**/*", self.ssrf_route_guard)
+            if hasattr(page, "route_web_socket"):
+                await page.route_web_socket("**/*", lambda ws: ws.close())
             timeout_ms = max(1000, int(timeout_sec * 1000))
             await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
             try:
@@ -152,6 +154,8 @@ class PlaywrightBrowserAdapter:
         try:
             page = await context.new_page()
             await page.route("**/*", self.ssrf_route_guard)
+            if hasattr(page, "route_web_socket"):
+                await page.route_web_socket("**/*", lambda ws: ws.close())
             page.on("response", _on_response)
             timeout_ms = max(1000, int(timeout_sec * 1000))
             await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)

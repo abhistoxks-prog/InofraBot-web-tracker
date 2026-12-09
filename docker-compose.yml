@@ -25,7 +25,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-inofra}
       POSTGRES_DB: ${POSTGRES_DB:-inofra}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     mem_limit: 512m
@@ -41,7 +41,7 @@ services:
     profiles: ["infra", "full"]
     command: ["redis-server", "--appendonly", "yes"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     mem_limit: 256m
@@ -56,8 +56,8 @@ services:
     image: qdrant/qdrant:v1.13.4
     profiles: ["infra", "full"]
     ports:
-      - "6333:6333"
-      - "6334:6334"
+      - "127.0.0.1:6333:6333"
+      - "127.0.0.1:6334:6334"
     volumes:
       - qdrant_data:/qdrant/storage
     mem_limit: 512m

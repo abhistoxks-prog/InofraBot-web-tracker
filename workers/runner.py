@@ -375,7 +375,12 @@ def build_worker_runtime(
         )
 
     # role == "delivery"
-    dispatcher = WebhookDispatcher(http_client=http_client, storage=storage)
+    webhook_http_client = SSRFHttpClient(
+        user_agent=resolved_settings.user_agent,
+        max_redirects=0,
+    )
+    closers.append(webhook_http_client.aclose)
+    dispatcher = WebhookDispatcher(http_client=webhook_http_client, storage=storage)
     worker = DeliveryWorker(
         queue=queue,
         storage=storage,

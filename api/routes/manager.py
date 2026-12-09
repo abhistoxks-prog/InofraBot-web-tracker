@@ -107,7 +107,7 @@ async def unified_track(
     except SSRFError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"Unsafe tracking target: {exc}",
+            detail="Target URL resolves to a disallowed or unreachable address",
         ) from exc
 
     now = datetime.now(UTC)
@@ -153,10 +153,13 @@ async def unified_track(
                 detail="Cannot subscribe to another tenant's private source",
             )
         if not created:
+            can_mutate = (
+                auth.role == TenantRole.ADMIN or source.owner_tenant_id == auth.tenant_id
+            )
             updates: dict[str, object] = {}
             if source.status == SourceStatus.DORMANT:
                 updates["status"] = SourceStatus.PROBING
-            if body.lookback_hours > 0:
+            if body.lookback_hours > 0 and can_mutate:
                 updates.update(
                     {
                         "emit_recent_hours": body.lookback_hours,
@@ -192,7 +195,9 @@ async def unified_track(
         public_source = _to_public_source(source)
     else:
         domain, created = await storage.get_or_create_domain(plan.root_domain)
-        if created or domain.emit_recent_hours != body.lookback_hours:
+        if created or (
+            auth.role == TenantRole.ADMIN and domain.emit_recent_hours != body.lookback_hours
+        ):
             domain = await storage.update_domain(
                 domain.model_copy(update={"emit_recent_hours": body.lookback_hours})
             )
@@ -215,7 +220,7 @@ async def unified_track(
             )
             await queue.publish(PROBE_JOBS_STREAM, map_job.model_dump(mode="json"))
         elif domain.mapping_status == MappingStatus.MAPPED:
-            routed = await section_router.route_topic_to_domain_sections(topic, domain.id)
+            routed = await section_router.route_and_activate_topic(topic, domain)
             activated_section_ids = [str(sec.id) for sec in routed]
         domain_out = domain
 

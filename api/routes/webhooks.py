@@ -97,7 +97,7 @@ async def create_webhook(
     except SSRFError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"Unsafe webhook target_url: {exc}",
+            detail="Target URL resolves to a disallowed or unreachable address",
         ) from exc
 
     sub = WebhookSubscription(
