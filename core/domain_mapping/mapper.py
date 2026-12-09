@@ -3,18 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-import gzip
 import re
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from io import BytesIO
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 from uuid import uuid4
 
 from bs4 import BeautifulSoup
-from lxml import etree
 
 from core.domain_mapping.traps import is_crawler_trap
 from core.models.domain import (
@@ -26,6 +23,16 @@ from core.models.domain import (
     FrontierPageStatus,
     MappingStatus,
 )
+from core.normalization.sitemap import (
+    DEFAULT_MAX_DECOMPRESSED_BYTES as _DEFAULT_MAX_DECOMPRESSED_BYTES,
+)
+from core.normalization.sitemap import (
+    BoundedSitemapStream as _BoundedSitemapStream,  # noqa: F401
+)
+from core.normalization.sitemap import (
+    extract_robots_sitemaps as _parse_robots_sitemaps,
+)
+from core.normalization.sitemap import parse_sitemap_bytes
 from core.normalization.url import canonicalize_url, registrable_domain
 from core.ports.discovery import CTSubdomainPort
 from core.ports.http import HttpClientPort
@@ -192,65 +199,22 @@ def _parse_sitemap_bytes_sync(
     allow_patterns: list[str],
     deny_patterns: list[str],
     max_urls: int,
+    max_decompressed_bytes: int = _DEFAULT_MAX_DECOMPRESSED_BYTES,
 ) -> tuple[list[str], list[str]]:
     """Stream-parse XML or gzipped XML sitemap returning (child_sitemap_urls, page_urls)."""
-    data = raw_bytes
-    if raw_bytes[:2] == b"\x1f\x8b":
-        data = gzip.decompress(raw_bytes)
-
-    child_sitemaps: list[str] = []
-    page_urls: list[str] = []
-    seen_pages: set[str] = set()
-
-    context = etree.iterparse(
-        BytesIO(data),
-        events=("end",),
-        recover=True,
-        resolve_entities=False,
-        no_network=True,
+    child_sitemaps, entries = parse_sitemap_bytes(
+        raw_bytes,
+        source_root_domain=root_domain,
+        max_entries=max_urls,
+        max_decompressed_bytes=max_decompressed_bytes,
+        url_filter=lambda canon: not is_crawler_trap(
+            canon,
+            allow_patterns=allow_patterns,
+            deny_patterns=deny_patterns,
+            root_domain=root_domain,
+        ),
     )
-    for _event, elem in context:
-        tag = etree.QName(elem.tag).localname if isinstance(elem.tag, str) else ""
-        if tag == "sitemap":
-            loc_el = elem.find("{*}loc")
-            if loc_el is not None and loc_el.text:
-                loc = loc_el.text.strip()
-                if registrable_domain(loc) == root_domain:
-                    child_sitemaps.append(loc)
-            elem.clear()
-        elif tag == "url":
-            loc_el = elem.find("{*}loc")
-            if loc_el is not None and loc_el.text and len(page_urls) < max_urls:
-                raw_loc = loc_el.text.strip()
-                try:
-                    canon = canonicalize_url(raw_loc)
-                except ValueError:
-                    canon = ""
-                if (
-                    canon
-                    and canon not in seen_pages
-                    and not is_crawler_trap(
-                        canon,
-                        allow_patterns=allow_patterns,
-                        deny_patterns=deny_patterns,
-                        root_domain=root_domain,
-                    )
-                ):
-                    seen_pages.add(canon)
-                    page_urls.append(canon)
-            elem.clear()
-    return child_sitemaps, page_urls
-
-
-def _parse_robots_sitemaps(robots_text: str, root_domain: str) -> list[str]:
-    sitemaps: list[str] = []
-    for line in robots_text.splitlines():
-        stripped = line.strip()
-        if stripped.lower().startswith("sitemap:"):
-            candidate = stripped.split(":", 1)[1].strip()
-            if registrable_domain(candidate) == root_domain:
-                sitemaps.append(candidate)
-    return sitemaps
+    return child_sitemaps, [entry.loc for entry in entries]
 
 
 class SemanticDomainMapper:
@@ -268,6 +232,7 @@ class SemanticDomainMapper:
         max_sitemap_urls: int = 2000,
         max_sections: int = 50,
         lease_ttl_ms: int = 120_000,
+        max_decompressed_bytes: int = _DEFAULT_MAX_DECOMPRESSED_BYTES,
     ) -> None:
         self._storage = storage
         self._queue = queue
@@ -278,6 +243,7 @@ class SemanticDomainMapper:
         self._max_sitemap_urls = max_sitemap_urls
         self._max_sections = max_sections
         self._lease_ttl_ms = lease_ttl_ms
+        self._max_decompressed_bytes = max(1, int(max_decompressed_bytes))
 
     @staticmethod
     def _is_remap_due(domain: Domain, now: datetime) -> bool:
@@ -332,43 +298,65 @@ class SemanticDomainMapper:
         collected_pages: list[str] = []
         seen_pages: set[str] = set()
         fetched_sitemaps = 0
+        max_sitemaps = 10
+        sem = asyncio.Semaphore(4)
+
+        async def _fetch_and_parse(
+            sm_url: str, max_urls: int
+        ) -> tuple[list[str], list[str]]:
+            async with sem:
+                try:
+                    resp = await self._http_client.request(
+                        "GET", sm_url, timeout_sec=10.0, max_bytes=10_485_760
+                    )
+                except Exception:  # noqa: BLE001
+                    return [], []
+                if resp.status_code != 200 or not resp.body:
+                    return [], []
+                try:
+                    return await asyncio.to_thread(
+                        _parse_sitemap_bytes_sync,
+                        resp.body,
+                        root_domain=root_domain,
+                        allow_patterns=allow_patterns,
+                        deny_patterns=deny_patterns,
+                        max_urls=max_urls,
+                        max_decompressed_bytes=self._max_decompressed_bytes,
+                    )
+                except Exception:  # noqa: BLE001
+                    return [], []
 
         while (
             queue_urls
-            and fetched_sitemaps < 10
+            and fetched_sitemaps < max_sitemaps
             and len(collected_pages) < self._max_sitemap_urls
         ):
-            sm_url = queue_urls.pop(0)
-            if sm_url in visited or registrable_domain(sm_url) != root_domain:
-                continue
-            visited.add(sm_url)
-            fetched_sitemaps += 1
-            try:
-                resp = await self._http_client.request(
-                    "GET", sm_url, timeout_sec=10.0, max_bytes=10_485_760
-                )
-            except Exception:  # noqa: BLE001
-                continue
-            if resp.status_code != 200 or not resp.body:
-                continue
-            try:
-                children, pages = await asyncio.to_thread(
-                    _parse_sitemap_bytes_sync,
-                    resp.body,
-                    root_domain=root_domain,
-                    allow_patterns=allow_patterns,
-                    deny_patterns=deny_patterns,
-                    max_urls=self._max_sitemap_urls - len(collected_pages),
-                )
-            except Exception:  # noqa: BLE001
-                continue
-            for child in children:
-                if child not in visited:
-                    queue_urls.append(child)
-            for page in pages:
-                if page not in seen_pages:
-                    seen_pages.add(page)
-                    collected_pages.append(page)
+            batch: list[str] = []
+            while queue_urls and fetched_sitemaps + len(batch) < max_sitemaps:
+                sm_url = queue_urls.pop(0)
+                if sm_url in visited or registrable_domain(sm_url) != root_domain:
+                    continue
+                visited.add(sm_url)
+                batch.append(sm_url)
+
+            if not batch:
+                break
+
+            fetched_sitemaps += len(batch)
+            remaining_urls = self._max_sitemap_urls - len(collected_pages)
+            results = await asyncio.gather(
+                *[_fetch_and_parse(sm_url, remaining_urls) for sm_url in batch]
+            )
+            for children, pages in results:
+                for child in children:
+                    if child not in visited and registrable_domain(child) == root_domain:
+                        queue_urls.append(child)
+                for page in pages:
+                    if len(collected_pages) >= self._max_sitemap_urls:
+                        break
+                    if page not in seen_pages:
+                        seen_pages.add(page)
+                        collected_pages.append(page)
 
         return collected_pages
 

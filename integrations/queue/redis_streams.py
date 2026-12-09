@@ -269,6 +269,49 @@ class RedisStreamsQueueAdapter:
             replayed += 1
         return replayed
 
+    async def list_stream(self, stream: str, *, count: int = 50) -> list[StreamMessage]:
+        entries = await self._redis.xrange(stream, min="-", max="+", count=count)
+        return [
+            StreamMessage(
+                stream=stream,
+                message_id=_decode_str(mid),
+                payload=_parse_stream_payload(fields),
+                delivery_count=1,
+            )
+            for mid, fields in entries
+        ]
+
+    async def stream_length(self, stream: str) -> int:
+        return int(await self._redis.xlen(stream))
+
+    async def purge_stream(
+        self,
+        stream: str,
+        *,
+        message_ids: list[str] | None = None,
+        source_id: UUID | None = None,
+    ) -> int:
+        if message_ids is not None:
+            if not message_ids:
+                return 0
+            return int(await self._redis.xdel(stream, *message_ids))
+
+        if source_id is not None:
+            sid_str = str(source_id)
+            entries = await self._redis.xrange(stream, min="-", max="+", count=1000)
+            to_delete = [
+                _decode_str(mid)
+                for mid, fields in entries
+                if str(_parse_stream_payload(fields).get("source_id", "")) == sid_str
+            ]
+            if not to_delete:
+                return 0
+            return int(await self._redis.xdel(stream, *to_delete))
+
+        length = int(await self._redis.xlen(stream))
+        await self._redis.xtrim(stream, maxlen=0, approximate=False)
+        return length
+
     async def claim_and_publish_scrape_trigger(
         self,
         *,

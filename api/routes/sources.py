@@ -8,7 +8,7 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Response, status
 from pydantic import Field
 
 from api.auth import AdminDep, AuthDep
@@ -69,6 +69,7 @@ def _to_public_source(source: Source) -> SourcePublicView:
     data = source.model_dump()
     data.pop("ingest_secret_encrypted", None)
     data.pop("last_text_snapshot", None)
+    data.pop("leased_until", None)
     return SourcePublicView.model_validate(data)
 
 
@@ -76,7 +77,7 @@ class ProbeSourceRequest(InofraModel):
     url: str = Field(min_length=1, max_length=2048)
     name: str | None = Field(default=None, max_length=256)
     tracking_mode_hint: TrackingModeHint = TrackingModeHint.AUTO
-    emit_recent_hours: int = Field(default=0, ge=0, le=720)
+    emit_recent_hours: int = Field(default=24, ge=0, le=720)
 
 
 class ProbeSourceResponse(InofraModel):
@@ -88,7 +89,7 @@ class CreateSourceRequest(InofraModel):
     url: str = Field(min_length=1, max_length=2048)
     name: str = Field(min_length=1, max_length=256)
     tracking_mode_hint: TrackingModeHint = TrackingModeHint.AUTO
-    emit_recent_hours: int = Field(default=0, ge=0, le=720)
+    emit_recent_hours: int = Field(default=24, ge=0, le=720)
     l1_mode: Literal["NONE", "WEBHOOK", "WEBSUB", "STREAM"] = "NONE"
 
 
@@ -113,6 +114,11 @@ class ReprobeResponse(InofraModel):
 class AdminUpdateSourceRequest(InofraModel):
     status: SourceStatus | None = None
     poll_interval_sec: int | None = Field(default=None, ge=10, le=86_400)
+    emit_recent_hours: int | None = Field(default=None, ge=0, le=720)
+
+
+class SourceBackfillRequest(InofraModel):
+    emit_recent_hours: int = Field(default=24, ge=0, le=720)
 
 
 @router.post("/probe", status_code=status.HTTP_202_ACCEPTED, response_model=ProbeSourceResponse)
@@ -163,10 +169,22 @@ async def probe_source(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Cannot probe another tenant's private source",
         )
-    if not created and source.status == SourceStatus.DORMANT:
-        source = await storage.update_source(
-            source.model_copy(update={"status": SourceStatus.PROBING})
-        )
+    if not created:
+        updates: dict[str, object] = {}
+        if source.status == SourceStatus.DORMANT:
+            updates["status"] = SourceStatus.PROBING
+        if body.emit_recent_hours > 0:
+            updates.update(
+                {
+                    "emit_recent_hours": body.emit_recent_hours,
+                    "baselined_at": None,
+                    "etag": None,
+                    "last_modified": None,
+                    "next_poll_at": now,
+                }
+            )
+        if updates:
+            source = await storage.update_source(source.model_copy(update=updates))
 
     job = ProbeJobEvent(
         job_id=uuid4(),
@@ -387,7 +405,65 @@ async def admin_update_source(
         updates["status"] = body.status
     if body.poll_interval_sec is not None:
         updates["poll_interval_sec"] = body.poll_interval_sec
+    if body.emit_recent_hours is not None:
+        updates["emit_recent_hours"] = body.emit_recent_hours
 
     if updates:
         source = await storage.update_source(source.model_copy(update=updates))
     return SourceDetailResponse(source=_to_public_source(source))
+
+
+@router.post("/{source_id}/backfill", response_model=SourceDetailResponse)
+async def backfill_source(
+    source_id: UUID,
+    body: SourceBackfillRequest,
+    auth: AuthDep,
+    storage: StorageDep,
+) -> SourceDetailResponse:
+    source = await storage.get_source(source_id)
+    if source is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found")
+
+    if auth.role != TenantRole.ADMIN:
+        visible = await storage.list_sources_for_tenant(auth.tenant_id, is_admin=False)
+        if not any(s.id == source_id for s in visible):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found")
+        if source.owner_tenant_id != auth.tenant_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Admin privileges required to backfill a shared source",
+            )
+
+    updated = await storage.update_source(
+        source.model_copy(
+            update={
+                "emit_recent_hours": body.emit_recent_hours,
+                "baselined_at": None,
+                "etag": None,
+                "last_modified": None,
+                "next_poll_at": datetime.now(UTC),
+            }
+        )
+    )
+    return SourceDetailResponse(source=_to_public_source(updated))
+
+
+@router.delete("/{source_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_source_route(
+    source_id: UUID,
+    auth: AuthDep,
+    storage: StorageDep,
+    queue: QueueDep,
+) -> Response:
+    source = await storage.get_source(source_id)
+    if source is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found")
+    if auth.role != TenantRole.ADMIN and source.owner_tenant_id != auth.tenant_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin or owner privileges required to delete this source",
+        )
+    await storage.delete_source(source_id)
+    await queue.purge_stream(PROBE_JOBS_STREAM, source_id=source_id)
+    await queue.purge_stream("inofra:raw_sightings", source_id=source_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

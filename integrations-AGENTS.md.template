@@ -1,0 +1,5 @@
+# Integrations / Connectors Rules (copy as `AGENTS.md` inside `integrations/` or `connectors/`)
+
+- Each external tool, API, MCP server, or model provider lives in its own isolated adapter module.
+- Every adapter must enforce: explicit request timeouts, strict response schema validation, safe error mapping (never leak raw API keys or internal traces), and a dry-run or mock mode for testing.
+- Respect rate limits and add idempotency keys / deduplication when writing or triggering side effects.

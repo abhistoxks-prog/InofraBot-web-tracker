@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Response, status
 from pydantic import Field
 
 from api.auth import AuthDep
-from api.deps import StorageDep
+from api.deps import QueueDep, StorageDep, enforce_rate_limit
 from core.models.domain import (
     InofraModel,
     StoryEventType,
@@ -75,7 +75,11 @@ async def create_webhook(
     body: CreateWebhookRequest,
     auth: AuthDep,
     storage: StorageDep,
+    queue: QueueDep,
 ) -> WebhookResponse:
+    await enforce_rate_limit(
+        queue, bucket="webhooks_create", tenant_id=auth.tenant_id, limit=20, window_sec=60
+    )
     cleaned_secret = body.secret.strip()
     if not cleaned_secret:
         raise HTTPException(

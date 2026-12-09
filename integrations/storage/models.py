@@ -118,6 +118,9 @@ class DomainRow(Base):
     remap_interval_hours: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default="168"
     )
+    emit_recent_hours: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="24"
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )
@@ -212,6 +215,7 @@ class SourceRow(Base):
     min_interval_sec: Mapped[int] = mapped_column(Integer, nullable=False, server_default="60")
     max_interval_sec: Mapped[int] = mapped_column(Integer, nullable=False, server_default="3600")
     next_poll_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    leased_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, server_default="PROBING")
     consecutive_failures: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     baselined_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

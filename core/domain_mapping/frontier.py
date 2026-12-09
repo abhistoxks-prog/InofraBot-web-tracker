@@ -26,6 +26,12 @@ MAX_LASTMOD_DIFFS_PER_POLL = 25
 _MAX_DIFF_CHARS = 4000
 
 
+def _normalize_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
 class FrontierStepResult(InofraModel):
     """Outcome of processing a single Change-Graph / Deep-Crawl frontier page."""
 
@@ -200,13 +206,14 @@ class SitemapLastmodDiffTrigger:
         now: datetime | None = None,
     ) -> int:
         """Identify existing URLs whose <lastmod> advanced and enqueue frontier checks."""
-        ts = now or datetime.now(UTC)
+        ts = _normalize_utc(now or datetime.now(UTC))
         candidates: list[tuple[datetime, str]] = []
         seen_urls: set[str] = set()
 
         for entry in entries:
             if entry.lastmod is None:
                 continue
+            entry_lastmod = _normalize_utc(entry.lastmod)
             try:
                 canon = canonicalize_url(entry.loc)
             except ValueError:
@@ -225,8 +232,13 @@ class SitemapLastmodDiffTrigger:
             seen_item = await self._storage.get_seen_item(source_id, canon)
             if seen_item is None:
                 continue
-            if seen_item.last_lastmod_at is None or entry.lastmod > seen_item.last_lastmod_at:
-                candidates.append((entry.lastmod, canon))
+            seen_lastmod = (
+                _normalize_utc(seen_item.last_lastmod_at)
+                if seen_item.last_lastmod_at is not None
+                else None
+            )
+            if seen_lastmod is None or entry_lastmod > seen_lastmod:
+                candidates.append((entry_lastmod, canon))
 
         # Prioritize most recently modified pages and enforce per-poll cap
         candidates.sort(key=lambda pair: pair[0], reverse=True)
@@ -248,4 +260,4 @@ class SitemapLastmodDiffTrigger:
             )
             for _lastmod, canon in capped
         ]
-        return await self._storage.enqueue_frontier_pages(pages)
+        return await self._storage.enqueue_frontier_pages(pages, requeue_existing=True)

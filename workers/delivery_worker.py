@@ -43,6 +43,7 @@ class DeliveryWorker:
         batch_size: int = 20,
         block_ms: int = 500,
         reaper_interval_sec: float = 15.0,
+        max_concurrency: int = 8,
     ) -> None:
         self._queue = queue
         self._storage = storage
@@ -55,6 +56,32 @@ class DeliveryWorker:
         self._batch_size = batch_size
         self._block_ms = block_ms
         self._reaper_interval_sec = reaper_interval_sec
+        self._max_concurrency = max(1, max_concurrency)
+
+    async def _dispatch_idempotent(
+        self,
+        sub: WebhookSubscription,
+        *,
+        event_id,
+        event_type: str,
+        payload: dict,
+        sem: asyncio.Semaphore,
+    ) -> str | None:
+        """Dispatch once per (event_id, sub.id); returns error string or None on success."""
+        sent_key = f"inofra:wh_sent:{event_id}:{sub.id}"
+        if await self._queue.cache_get(sent_key) is not None:
+            return None
+        async with sem:
+            result = await self._dispatcher.dispatch(
+                sub,
+                event_id=event_id,
+                event_type=event_type,
+                payload=payload,
+            )
+        if result.succeeded:
+            await self._queue.cache_set(sent_key, "1", ttl_sec=86_400)
+            return None
+        return f"{sub.id}:{result.error}"
 
     async def _handle_match_event(self, message: StreamMessage) -> None:
         try:
@@ -77,16 +104,20 @@ class DeliveryWorker:
             return
 
         payload = event.model_dump(mode="json")
-        errors: list[str] = []
-        for sub in active_subs:
-            result = await self._dispatcher.dispatch(
-                sub,
-                event_id=event.id,
-                event_type=event.event_type.value,
-                payload=payload,
+        sem = asyncio.Semaphore(self._max_concurrency)
+        results = await asyncio.gather(
+            *(
+                self._dispatch_idempotent(
+                    sub,
+                    event_id=event.id,
+                    event_type=event.event_type.value,
+                    payload=payload,
+                    sem=sem,
+                )
+                for sub in active_subs
             )
-            if not result.succeeded:
-                errors.append(f"{sub.id}:{result.error}")
+        )
+        errors = [err for err in results if err is not None]
 
         if errors:
             await self._queue.move_to_dlq(
@@ -116,18 +147,25 @@ class DeliveryWorker:
             return
 
         payload = trigger.model_dump(mode="json")
-        errors: list[str] = []
+        sem = asyncio.Semaphore(self._max_concurrency)
+        resolved_subs: list[WebhookSubscription] = []
         for configured_sub in self._scrape_trigger_webhooks:
             persisted = await self._storage.get_webhook(configured_sub.id)
-            target_sub = persisted if persisted is not None else configured_sub
-            result = await self._dispatcher.dispatch(
-                target_sub,
-                event_id=trigger.trigger_id,
-                event_type=f"SCRAPE_TRIGGER_{trigger.trigger_reason}",
-                payload=payload,
+            resolved_subs.append(persisted if persisted is not None else configured_sub)
+
+        results = await asyncio.gather(
+            *(
+                self._dispatch_idempotent(
+                    target_sub,
+                    event_id=trigger.trigger_id,
+                    event_type=f"SCRAPE_TRIGGER_{trigger.trigger_reason}",
+                    payload=payload,
+                    sem=sem,
+                )
+                for target_sub in resolved_subs
             )
-            if not result.succeeded:
-                errors.append(f"{target_sub.id}:{result.error}")
+        )
+        errors = [err for err in results if err is not None]
 
         if errors:
             await self._queue.move_to_dlq(
@@ -153,15 +191,31 @@ class DeliveryWorker:
         effective_block = self._block_ms if block_ms is None else block_ms
         processed = 0
         for stream in SUPPORTED_DELIVERY_STREAMS:
-            messages = await self._queue.consume_group(
-                stream,
-                self._group,
-                self._consumer_name,
-                count=self._batch_size,
-                block_ms=effective_block,
-            )
+            try:
+                messages = await self._queue.consume_group(
+                    stream,
+                    self._group,
+                    self._consumer_name,
+                    count=self._batch_size,
+                    block_ms=effective_block,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "delivery_consume_error",
+                    stream=stream,
+                    error=str(exc),
+                )
+                continue
             for msg in messages:
-                await self._handle_message(stream, msg)
+                try:
+                    await self._handle_message(stream, msg)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "delivery_processing_error",
+                        stream=stream,
+                        message_id=msg.message_id,
+                        error=str(exc),
+                    )
                 processed += 1
         return processed
 
@@ -169,13 +223,21 @@ class DeliveryWorker:
         """Run one XAUTOCLAIM sweep across both streams; move poisoned entries to DLQ."""
         reclaimed_total = 0
         for stream in SUPPORTED_DELIVERY_STREAMS:
-            stalled = await self._queue.reclaim_stalled(
-                stream,
-                self._group,
-                self._consumer_name,
-                min_idle_ms=self._visibility_timeout_ms,
-                count=self._batch_size,
-            )
+            try:
+                stalled = await self._queue.reclaim_stalled(
+                    stream,
+                    self._group,
+                    self._consumer_name,
+                    min_idle_ms=self._visibility_timeout_ms,
+                    count=self._batch_size,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "delivery_reclaim_error",
+                    stream=stream,
+                    error=str(exc),
+                )
+                continue
             for msg in stalled:
                 reclaimed_total += 1
                 if msg.delivery_count > self._max_stream_retries:
@@ -195,7 +257,15 @@ class DeliveryWorker:
                         ),
                     )
                 else:
-                    await self._handle_message(stream, msg)
+                    try:
+                        await self._handle_message(stream, msg)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning(
+                            "delivery_reclaimed_message_error",
+                            stream=stream,
+                            message_id=msg.message_id,
+                            error=str(exc),
+                        )
         return reclaimed_total
 
     async def replay_dlq(

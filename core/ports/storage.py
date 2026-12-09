@@ -60,10 +60,24 @@ class StoragePort(Protocol):
 
     async def list_active_topics_for_matching(self) -> list[Topic]: ...
 
+    async def get_topics_by_ids(self, topic_ids: list[UUID]) -> list[Topic]: ...
+
+    async def list_keyword_topics_for_scope(
+        self,
+        *,
+        kind: str,
+        target_id: UUID,
+        section_id: UUID | None = None,
+    ) -> dict[UUID, list[str]]: ...
+
     async def list_topics_subscribed_to_domain(self, domain_id: UUID) -> list[Topic]: ...
 
     # TopicSourceLinks & Reference Counts
     async def add_topic_source_link(self, link: TopicSourceLink) -> TopicSourceLink: ...
+
+    async def ensure_topic_source_link(
+        self, link: TopicSourceLink
+    ) -> tuple[TopicSourceLink, bool]: ...
 
     async def remove_topic_source_link(
         self, topic_id: UUID, link_id: UUID
@@ -119,7 +133,17 @@ class StoragePort(Protocol):
 
     async def update_source(self, source: Source) -> Source: ...
 
+    async def delete_source(self, source_id: UUID) -> bool: ...
+
     async def list_sources_due_for_poll(self, now: datetime, limit: int = 100) -> list[Source]: ...
+
+    async def claim_due_sources_batch(
+        self,
+        now: datetime,
+        *,
+        limit: int = 100,
+        lease_seconds: int = 120,
+    ) -> list[Source]: ...
 
     async def list_stream_sources(self) -> list[Source]: ...
 
@@ -143,7 +167,9 @@ class StoragePort(Protocol):
     ) -> None: ...
 
     # Crawl Frontier
-    async def enqueue_frontier_pages(self, pages: list[CrawlFrontierPage]) -> int: ...
+    async def enqueue_frontier_pages(
+        self, pages: list[CrawlFrontierPage], *, requeue_existing: bool = False
+    ) -> int: ...
 
     async def claim_frontier_batch(
         self, limit: int = 25, lease_seconds: int = 60

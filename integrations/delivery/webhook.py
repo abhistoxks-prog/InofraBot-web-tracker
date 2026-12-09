@@ -54,6 +54,7 @@ class WebhookDispatcher:
         max_backoff_sec: float = 30.0,
         circuit_failure_threshold: int = 5,
         timeout_sec: float = 10.0,
+        max_total_elapsed_sec: float = 35.0,
         max_response_bytes: int = 65_536,
         sleep_fn: Callable[[float], Awaitable[None]] | None = None,
         rng: random.Random | None = None,
@@ -65,6 +66,7 @@ class WebhookDispatcher:
         self._max_backoff_sec = max(self._base_backoff_sec, max_backoff_sec)
         self._circuit_failure_threshold = max(1, circuit_failure_threshold)
         self._timeout_sec = timeout_sec
+        self._max_total_elapsed_sec = max(1.0, max_total_elapsed_sec)
         self._max_response_bytes = max_response_bytes
         self._sleep = sleep_fn or asyncio.sleep
         self._rng = rng or random.Random()
@@ -128,6 +130,7 @@ class WebhookDispatcher:
         failed_attempts = 0
         last_status_code: int | None = None
         last_error = ""
+        deadline = time.monotonic() + self._max_total_elapsed_sec
 
         for attempt in range(self._max_retries + 1):
             timestamp = str(int(time.time()))
@@ -204,9 +207,18 @@ class WebhookDispatcher:
             if not retryable or attempt >= self._max_retries:
                 break
 
+            remaining_budget = deadline - time.monotonic()
+            if remaining_budget <= 0:
+                last_error = f"{last_error} (retry budget exhausted)"
+                break
+
             WEBHOOK_DELIVERIES_TOTAL.labels(status="retrying").inc()
             exp_delay = min(self._max_backoff_sec, self._base_backoff_sec * (2**attempt))
-            jittered_delay = min(self._max_backoff_sec, exp_delay * self._rng.uniform(0.75, 1.25))
+            jittered_delay = min(
+                self._max_backoff_sec,
+                exp_delay * self._rng.uniform(0.75, 1.25),
+                remaining_budget,
+            )
             if jittered_delay > 0:
                 await self._sleep(jittered_delay)
 

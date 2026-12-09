@@ -19,6 +19,7 @@ from core.models.domain import (
     InofraModel,
     MappingStatus,
     RobotsPolicy,
+    SourceStatus,
     TenantRole,
 )
 from core.models.events import ProbeJobEvent
@@ -30,6 +31,7 @@ router = APIRouter(prefix="/v1/domains", tags=["domains"])
 
 class MapDomainRequest(InofraModel):
     root_domain: str = Field(min_length=1, max_length=512)
+    emit_recent_hours: int = Field(default=24, ge=0, le=720)
 
 
 class DomainMapResponse(InofraModel):
@@ -56,6 +58,16 @@ class UpdateDomainScopeRequest(InofraModel):
     max_depth: int | None = Field(default=None, ge=1, le=20)
     max_pages: int | None = Field(default=None, ge=1, le=50_000)
     robots_policy: RobotsPolicy | None = None
+    emit_recent_hours: int | None = Field(default=None, ge=0, le=720)
+
+
+class DomainBackfillRequest(InofraModel):
+    emit_recent_hours: int = Field(default=24, ge=0, le=720)
+
+
+class DomainBackfillResponse(InofraModel):
+    domain: Domain
+    affected_source_ids: list[UUID]
 
 
 class DomainResponse(InofraModel):
@@ -99,7 +111,14 @@ async def map_domain(
 ) -> DomainMapResponse | JSONResponse:
     await enforce_rate_limit(queue, bucket="domain_map", tenant_id=auth.tenant_id)
     normalized = _normalize_and_validate_domain(body.root_domain)
-    domain, _ = await storage.get_or_create_domain(normalized)
+    domain, created = await storage.get_or_create_domain(normalized)
+    if (
+        (created or auth.role == TenantRole.ADMIN)
+        and domain.emit_recent_hours != body.emit_recent_hours
+    ):
+        domain = await storage.update_domain(
+            domain.model_copy(update={"emit_recent_hours": body.emit_recent_hours})
+        )
 
     if domain.mapping_status not in {MappingStatus.MAPPING, MappingStatus.MAPPED}:
         job = ProbeJobEvent(
@@ -174,7 +193,47 @@ async def update_domain_scope(
         updates["max_pages"] = body.max_pages
     if body.robots_policy is not None:
         updates["robots_policy"] = body.robots_policy
+    if body.emit_recent_hours is not None:
+        updates["emit_recent_hours"] = body.emit_recent_hours
 
     if updates:
         domain = await storage.update_domain(domain.model_copy(update=updates))
     return DomainResponse(domain=domain)
+
+
+@router.post("/{domain_id}/backfill", response_model=DomainBackfillResponse)
+async def backfill_domain(
+    domain_id: UUID,
+    body: DomainBackfillRequest,
+    admin: AdminDep,
+    storage: StorageDep,
+) -> DomainBackfillResponse:
+    domain = await storage.get_domain(domain_id)
+    if domain is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Domain not found")
+
+    if domain.emit_recent_hours != body.emit_recent_hours:
+        domain = await storage.update_domain(
+            domain.model_copy(update={"emit_recent_hours": body.emit_recent_hours})
+        )
+
+    now = datetime.now(UTC)
+    all_sources = await storage.list_sources_for_tenant(admin.tenant_id, is_admin=True)
+    affected: list[UUID] = []
+    for src in all_sources:
+        if src.domain_id != domain_id or src.status == SourceStatus.DORMANT:
+            continue
+        await storage.update_source(
+            src.model_copy(
+                update={
+                    "emit_recent_hours": body.emit_recent_hours,
+                    "baselined_at": None,
+                    "etag": None,
+                    "last_modified": None,
+                    "next_poll_at": now,
+                }
+            )
+        )
+        affected.append(src.id)
+
+    return DomainBackfillResponse(domain=domain, affected_source_ids=affected)

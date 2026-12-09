@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from api.auth import verify_metrics_bearer
 from api.bootstrap import bootstrap_admin_if_configured
 from api.deps import ControlPlaneServices, SettingsDep
-from api.routes import admin, domains, events, ingest, packs, sources, topics, webhooks
+from api.routes import admin, domains, events, ingest, manager, packs, sources, topics, webhooks
 from core.config import Settings, get_settings
 from core.domain_mapping.section_router import DomainSectionRouter
 from core.ports.ml import EmbeddingPort
@@ -162,6 +162,7 @@ def create_app(
     fastapi_app.include_router(events.router)
     fastapi_app.include_router(ingest.router)
     fastapi_app.include_router(admin.router)
+    fastapi_app.include_router(manager.router)
 
     return fastapi_app
 

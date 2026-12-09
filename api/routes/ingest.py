@@ -9,14 +9,14 @@ import json
 from calendar import timegm
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 from uuid import UUID, uuid4
 
 import feedparser
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi.responses import PlainTextResponse
 
-from api.deps import RAW_SIGHTINGS_STREAM, QueueDep, StorageDep
+from api.deps import RAW_SIGHTINGS_STREAM, QueueDep, StorageDep, enforce_rate_limit
 from core.models.domain import DetectionLayer, InofraModel, PeekStatus, Source
 from core.models.events import RawSighting
 from core.normalization.url import canonicalize_url
@@ -118,6 +118,11 @@ def _build_sighting_from_item_dict(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"Invalid item URL: {exc}",
         ) from exc
+    if urlsplit(canon_url).scheme.lower() not in {"http", "https"}:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Item URL must use http or https scheme",
+        )
 
     title = str(item.get("title") or "").strip()
     if not title:
@@ -158,7 +163,9 @@ def _parse_websub_xml_sync(raw_body: bytes, source: Source, now: datetime) -> li
         try:
             canon = canonicalize_url(resolved)
         except ValueError:
-            canon = resolved
+            continue
+        if urlsplit(canon).scheme.lower() not in {"http", "https"}:
+            continue
         title = str(entry.get("title") or canon).strip()
         snippet = str(entry.get("summary") or entry.get("description") or "").strip()[:2000]
         pub_dt: datetime | None = None
@@ -198,6 +205,9 @@ async def ingest_webhook(
     storage: StorageDep,
     queue: QueueDep,
 ) -> WebhookIngestResponse:
+    await enforce_rate_limit(
+        queue, bucket="ingest_webhook", tenant_id=source_id, limit=120, window_sec=60
+    )
     raw_body = await _read_body_with_cap(request)
 
     source = await storage.get_source(source_id)
@@ -299,22 +309,31 @@ async def ingest_websub(
     storage: StorageDep,
     queue: QueueDep,
 ) -> WebSubIngestResponse:
+    await enforce_rate_limit(
+        queue, bucket="ingest_websub", tenant_id=source_id, limit=120, window_sec=60
+    )
     raw_body = await _read_body_with_cap(request)
 
     source = await storage.get_source(source_id)
     if source is None or source.active_method != DetectionLayer.L1_WEBSUB:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="WebSub source not found")
 
-    if source.ingest_secret_encrypted:
-        secret = storage.decrypt_secret(source.ingest_secret_encrypted)
-        sig_header = request.headers.get("X-Hub-Signature-256") or request.headers.get(
-            "X-Hub-Signature"
+    # Fail closed: WebSub push notifications must be authenticated with an HMAC secret.
+    if not source.ingest_secret_encrypted:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="WebSub source is missing HMAC signing secret",
         )
-        if not _verify_hmac_header(sig_header, secret, raw_body):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid or missing X-Hub-Signature",
-            )
+
+    secret = storage.decrypt_secret(source.ingest_secret_encrypted)
+    sig_header = request.headers.get("X-Hub-Signature-256") or request.headers.get(
+        "X-Hub-Signature"
+    )
+    if not _verify_hmac_header(sig_header, secret, raw_body):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing X-Hub-Signature",
+        )
 
     now = datetime.now(UTC)
     content_type = request.headers.get("Content-Type", "").lower()

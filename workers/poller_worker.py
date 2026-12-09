@@ -98,6 +98,8 @@ class PollerWorker:
         lease_ttl_ms: int = 60_000,
         poll_interval_tick_sec: float = 5.0,
         frontier_interval_tick_sec: float = 10.0,
+        max_concurrency: int = 12,
+        frontier_max_concurrency: int = 8,
     ) -> None:
         self._storage = storage
         self._queue = queue
@@ -115,6 +117,8 @@ class PollerWorker:
         self._lease_ttl_ms = lease_ttl_ms
         self._poll_interval_tick_sec = poll_interval_tick_sec
         self._frontier_interval_tick_sec = frontier_interval_tick_sec
+        self._max_concurrency = max(1, max_concurrency)
+        self._frontier_max_concurrency = max(1, frontier_max_concurrency)
 
     async def _get_domain_cached(
         self, domain_id: UUID | None, cache: dict[UUID, Domain | None]
@@ -196,6 +200,7 @@ class PollerWorker:
                     "consecutive_failures": new_failures,
                     "poll_interval_sec": interval,
                     "next_poll_at": now + timedelta(seconds=interval),
+                    "leased_until": None,
                 }
             )
         )
@@ -207,6 +212,36 @@ class PollerWorker:
         domain_cache: dict[UUID, Domain | None],
         now: datetime,
     ) -> None:
+        if (
+            source.status == SourceStatus.DEGRADED
+            and source.discovered_methods_history
+            and not any(
+                bool(a.get("succeeded"))
+                for a in source.discovered_methods_history
+                if isinstance(a, dict)
+            )
+        ):
+            await self._storage.update_source(
+                source.model_copy(
+                    update={
+                        "status": SourceStatus.PROBING,
+                        "next_poll_at": None,
+                        "leased_until": None,
+                    }
+                )
+            )
+            job = ProbeJobEvent(
+                job_id=uuid4(),
+                job_type="REPROBE_SOURCE",
+                source_id=source.id,
+                domain_id=source.domain_id,
+                target_url=source.canonical_base_url,
+                tracking_mode_hint=source.tracking_mode_hint,
+                created_at=now,
+            )
+            await self._queue.publish(PROBE_JOBS_STREAM, job.model_dump(mode="json"))
+            return
+
         if source.active_method in _PUSH_ONLY_LAYERS:
             return
         adapter = self._adapters.get(source.active_method)
@@ -234,14 +269,21 @@ class PollerWorker:
             if decision.reason == "robots_disallow":
                 await self._storage.update_source(
                     source.model_copy(
-                        update={"status": SourceStatus.RESTRICTED, "next_poll_at": None}
+                        update={
+                            "status": SourceStatus.RESTRICTED,
+                            "next_poll_at": None,
+                            "leased_until": None,
+                        }
                     )
                 )
             else:
                 delay = max(1, decision.retry_after_sec or 30)
                 await self._storage.update_source(
                     source.model_copy(
-                        update={"next_poll_at": now + timedelta(seconds=delay)}
+                        update={
+                            "next_poll_at": now + timedelta(seconds=delay),
+                            "leased_until": None,
+                        }
                     )
                 )
             return
@@ -357,6 +399,7 @@ class PollerWorker:
                     "cache_304_ratio": new_304_ratio,
                     "poll_interval_sec": next_interval,
                     "next_poll_at": now + timedelta(seconds=next_interval),
+                    "leased_until": None,
                     "status": SourceStatus.HEALTHY,
                     "consecutive_failures": 0,
                 }
@@ -368,28 +411,38 @@ class PollerWorker:
         *,
         now: datetime | None = None,
         limit: int = 100,
+        lease_seconds: int = 120,
     ) -> int:
-        """Fetch due sources, enforce politeness, baseline/poll, and emit RawSightings."""
+        """Claim due sources with row leases and poll them with bounded concurrency."""
         ref_now = now or datetime.now(UTC)
-        due_sources = await self._storage.list_sources_due_for_poll(ref_now, limit=limit)
+        due_sources = await self._storage.claim_due_sources_batch(
+            ref_now, limit=limit, lease_seconds=lease_seconds
+        )
         if not due_sources:
             return 0
 
         domain_cache: dict[UUID, Domain | None] = {}
-        processed = 0
-        for source in due_sources:
-            try:
-                await self._poll_single_source(
-                    source, domain_cache=domain_cache, now=ref_now
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning(
-                    "poller_unexpected_source_error",
-                    source_id=str(source.id),
-                    error=str(exc),
-                )
-            processed += 1
-        return processed
+        sem = asyncio.Semaphore(self._max_concurrency)
+
+        async def _run_one(src: Source) -> None:
+            async with sem:
+                try:
+                    await self._poll_single_source(
+                        src, domain_cache=domain_cache, now=ref_now
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "poller_unexpected_source_error",
+                        source_id=str(src.id),
+                        error=str(exc),
+                    )
+                    with suppress(Exception):
+                        await self._storage.update_source(
+                            src.model_copy(update={"leased_until": None})
+                        )
+
+        await asyncio.gather(*(_run_one(s) for s in due_sources))
+        return len(due_sources)
 
     async def _sweep_single_frontier_page(
         self,
@@ -598,27 +651,32 @@ class PollerWorker:
             return 0
 
         domain_cache: dict[UUID, Domain | None] = {}
-        for page in pages:
-            try:
-                await self._sweep_single_frontier_page(
-                    page, domain_cache=domain_cache, now=ref_now
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning(
-                    "frontier_sweep_page_error",
-                    page_id=str(page.id),
-                    error=str(exc),
-                )
-                with suppress(Exception):
-                    await self._storage.update_frontier_page_after_fetch(
-                        page.model_copy(
-                            update={
-                                "status": FrontierPageStatus.FAILED,
-                                "next_check_at": ref_now + timedelta(minutes=15),
-                                "leased_until": None,
-                            }
-                        )
+        sem = asyncio.Semaphore(self._frontier_max_concurrency)
+
+        async def _sweep_one(page: CrawlFrontierPage) -> None:
+            async with sem:
+                try:
+                    await self._sweep_single_frontier_page(
+                        page, domain_cache=domain_cache, now=ref_now
                     )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "frontier_sweep_page_error",
+                        page_id=str(page.id),
+                        error=str(exc),
+                    )
+                    with suppress(Exception):
+                        await self._storage.update_frontier_page_after_fetch(
+                            page.model_copy(
+                                update={
+                                    "status": FrontierPageStatus.FAILED,
+                                    "next_check_at": ref_now + timedelta(minutes=15),
+                                    "leased_until": None,
+                                }
+                            )
+                        )
+
+        await asyncio.gather(*(_sweep_one(p) for p in pages))
         return len(pages)
 
     async def _frontier_loop(self, stop_event: asyncio.Event) -> None:

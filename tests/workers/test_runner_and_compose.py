@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -120,11 +121,18 @@ def test_dockerfiles_and_compose_profiles_validate() -> None:
 
     docker_bin = shutil.which("docker")
     if docker_bin is None:
-        win_docker = Path(
-            r"C:\Users\ABHINAY\AppData\Local\Programs\DockerDesktop\resources\bin\docker.exe"
-        )
-        if win_docker.exists():
-            docker_bin = str(win_docker)
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data:
+            win_docker = (
+                Path(local_app_data)
+                / "Programs"
+                / "DockerDesktop"
+                / "resources"
+                / "bin"
+                / "docker.exe"
+            )
+            if win_docker.exists():
+                docker_bin = str(win_docker)
     if docker_bin is None:
         pytest.skip("docker CLI not available in PATH")
 

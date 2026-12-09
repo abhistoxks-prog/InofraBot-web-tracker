@@ -30,6 +30,7 @@ from core.ports.http import HttpClientPort
 from core.ports.queue import QueuePort, StreamMessage
 from core.ports.storage import StoragePort
 from core.probing.engine import CapabilityProbeEngine
+from core.scheduling.rhythm import compute_next_poll_interval
 from core.telemetry import get_logger
 
 logger = get_logger(__name__)
@@ -210,25 +211,56 @@ class ProbeWorker:
             DetectionLayer.L1_WEBSUB,
             DetectionLayer.L1_STREAM,
         }
+        tracking_mode = (
+            result.tracking_mode if result.selected_layer is not None else source.tracking_mode
+        )
+        method_config = (
+            dict(result.method_config)
+            if result.selected_layer is not None
+            else dict(source.method_config)
+        )
+        poll_interval_sec = source.poll_interval_sec
         next_poll_at = source.next_poll_at
+        consecutive_failures = source.consecutive_failures
         if result.status == SourceStatus.HEALTHY:
             if is_push_or_stream:
                 next_poll_at = None
-            elif job.job_type == "REPROBE_SOURCE" or next_poll_at is None:
+            elif (
+                job.job_type == "REPROBE_SOURCE"
+                or next_poll_at is None
+                or source.status != SourceStatus.HEALTHY
+            ):
                 next_poll_at = now
+            consecutive_failures = 0
+        elif result.status == SourceStatus.DEGRADED:
+            consecutive_failures = source.consecutive_failures + 1
+            poll_interval_sec = compute_next_poll_interval(
+                source.avg_update_cadence_sec,
+                source.heat_score,
+                source.cache_304_ratio,
+                source.min_interval_sec,
+                source.max_interval_sec,
+                current_interval_sec=source.poll_interval_sec,
+                consecutive_failures=consecutive_failures,
+                now=now,
+            )
+            next_poll_at = now + timedelta(seconds=poll_interval_sec)
+        elif result.status == SourceStatus.RESTRICTED:
+            next_poll_at = None
+            consecutive_failures = source.consecutive_failures + 1
         else:
             next_poll_at = None
+            consecutive_failures = source.consecutive_failures + 1
 
         updated = source.model_copy(
             update={
                 "active_method": selected_layer,
-                "tracking_mode": result.tracking_mode,
-                "method_config": dict(result.method_config),
+                "tracking_mode": tracking_mode,
+                "method_config": method_config,
                 "discovered_methods_history": attempts_history,
                 "status": result.status,
-                "consecutive_failures": (
-                    0 if result.status == SourceStatus.HEALTHY else source.consecutive_failures
-                ),
+                "consecutive_failures": consecutive_failures,
+                "poll_interval_sec": poll_interval_sec,
                 "next_poll_at": next_poll_at,
                 "baselined_at": (
                     (source.baselined_at or now)

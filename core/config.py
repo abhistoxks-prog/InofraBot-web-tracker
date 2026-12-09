@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
 
 from cryptography.fernet import Fernet, MultiFernet
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_DEFAULT_CACHE_ROOT = _REPO_ROOT / ".cache"
 
 
 class Settings(BaseSettings):
@@ -26,10 +30,10 @@ class Settings(BaseSettings):
     REDIS_URL: str = "redis://localhost:6379/0"
     QDRANT_URL: str = "http://localhost:6333"
 
-    # Local caches
-    FASTEMBED_CACHE_PATH: str = r"D:\web-tracker\.cache\fastembed"
-    PLAYWRIGHT_BROWSERS_PATH: str = r"D:\web-tracker\.cache\playwright"
-    UV_CACHE_DIR: str = r"D:\web-tracker\.cache\uv"
+    # Local caches (portable defaults anchored to repo root)
+    FASTEMBED_CACHE_PATH: str = str(_DEFAULT_CACHE_ROOT / "fastembed")
+    PLAYWRIGHT_BROWSERS_PATH: str = str(_DEFAULT_CACHE_ROOT / "playwright")
+    UV_CACHE_DIR: str = str(_DEFAULT_CACHE_ROOT / "uv")
 
     # Security & Auth (fail-fast startup validation)
     AUTH_MODE: Literal["standalone", "gateway"] = "standalone"
@@ -58,6 +62,14 @@ class Settings(BaseSettings):
     MAX_LASTMOD_DIFFS_PER_POLL: int = 25
     ONNX_EXECUTOR_WORKERS: int = 2
     CPU_EXECUTOR_WORKERS: int = 4
+
+    # Concurrency, SSE & Worker Liveness Limits
+    POLLER_MAX_CONCURRENCY: int = 12
+    FRONTIER_MAX_CONCURRENCY: int = 8
+    DELIVERY_MAX_CONCURRENCY: int = 8
+    SSE_MAX_CONNECTIONS_PER_TENANT: int = 10
+    SSE_QUEUE_MAXSIZE: int = 256
+    WORKER_HEARTBEAT_TTL_SEC: int = 45
 
     @field_validator("WEBHOOK_ENCRYPTION_KEYS")
     @classmethod

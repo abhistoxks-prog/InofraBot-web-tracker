@@ -182,7 +182,9 @@ def _build_sighting_from_dict(
     try:
         canon_url = canonicalize_url(raw_url)
     except ValueError:
-        canon_url = raw_url
+        return None
+    if urlsplit(canon_url).scheme.lower() not in {"http", "https"}:
+        return None
 
     title = str(
         item.get("title")

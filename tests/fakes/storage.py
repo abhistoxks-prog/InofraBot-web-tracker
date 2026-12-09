@@ -124,6 +124,40 @@ class FakeStorageAdapter:
     async def list_active_topics_for_matching(self) -> list[Topic]:
         return [t for t in self.topics.values() if t.status == TopicStatus.ACTIVE]
 
+    async def get_topics_by_ids(self, topic_ids: list[UUID]) -> list[Topic]:
+        id_set = set(topic_ids)
+        return [
+            t
+            for tid, t in self.topics.items()
+            if tid in id_set and t.status == TopicStatus.ACTIVE
+        ]
+
+    async def list_keyword_topics_for_scope(
+        self,
+        *,
+        kind: str,
+        target_id: UUID,
+        section_id: UUID | None = None,
+    ) -> dict[UUID, list[str]]:
+        result: dict[UUID, list[str]] = {}
+        for link in self.topic_links.values():
+            matched = False
+            if kind == "source" and (
+                link.source_id == target_id
+                or (section_id is not None and link.section_id == section_id)
+            ):
+                matched = True
+            elif kind == "domain" and link.domain_id == target_id:
+                matched = True
+            elif kind == "pack" and link.pack_id == target_id:
+                matched = True
+            if not matched:
+                continue
+            topic = self.topics.get(link.topic_id)
+            if topic is not None and topic.status == TopicStatus.ACTIVE and topic.keywords:
+                result[topic.id] = list(topic.keywords)
+        return result
+
     async def list_topics_subscribed_to_domain(self, domain_id: UUID) -> list[Topic]:
         pack_ids = {
             item.pack_id for item in self.pack_items.values() if item.domain_id == domain_id
@@ -145,6 +179,45 @@ class FakeStorageAdapter:
     async def add_topic_source_link(self, link: TopicSourceLink) -> TopicSourceLink:
         self.topic_links[link.id] = link
         return link
+
+    async def ensure_topic_source_link(
+        self, link: TopicSourceLink
+    ) -> tuple[TopicSourceLink, bool]:
+        for existing in self.topic_links.values():
+            if existing.topic_id != link.topic_id:
+                continue
+            if link.source_id is not None and existing.source_id == link.source_id:
+                return existing, False
+            if (
+                link.domain_id is not None
+                and link.section_id is not None
+                and existing.domain_id == link.domain_id
+                and existing.section_id == link.section_id
+            ):
+                return existing, False
+            if (
+                link.domain_id is not None
+                and link.section_id is None
+                and link.pack_id is None
+                and existing.domain_id == link.domain_id
+                and existing.section_id is None
+                and existing.pack_id is None
+            ):
+                return existing, False
+            if (
+                link.pack_id is not None
+                and link.source_id is None
+                and link.domain_id is None
+                and link.section_id is None
+                and existing.pack_id == link.pack_id
+                and existing.source_id is None
+                and existing.domain_id is None
+                and existing.section_id is None
+            ):
+                return existing, False
+
+        self.topic_links[link.id] = link
+        return link, True
 
     async def remove_topic_source_link(
         self, topic_id: UUID, link_id: UUID
@@ -285,6 +358,25 @@ class FakeStorageAdapter:
             return active_sec, existing_src, False
 
         canon = canonicalize_url(sec.parent_url)
+        existing_by_url = next(
+            (s for s in self.sources.values() if s.canonical_base_url == canon),
+            None,
+        )
+        if existing_by_url is not None:
+            updates: dict[str, object] = {}
+            if existing_by_url.section_id is None:
+                updates["section_id"] = sec.id
+                updates["domain_id"] = existing_by_url.domain_id or sec.domain_id
+            if existing_by_url.status == SourceStatus.DORMANT:
+                updates["status"] = SourceStatus.PROBING
+            if updates:
+                existing_by_url = existing_by_url.model_copy(update=updates)
+                self.sources[existing_by_url.id] = existing_by_url
+            return active_sec, existing_by_url, False
+
+        dom = self.domains.get(sec.domain_id)
+        default_lookback = dom.emit_recent_hours if dom is not None else 24
+
         src = Source(
             id=uuid4(),
             domain_id=sec.domain_id,
@@ -292,6 +384,7 @@ class FakeStorageAdapter:
             name=sec.section_title,
             canonical_base_url=canon,
             domain=registrable_domain(canon),
+            emit_recent_hours=default_lookback,
             status=SourceStatus.PROBING,
             created_at=datetime.now(UTC),
         )
@@ -367,14 +460,39 @@ class FakeStorageAdapter:
         self.sources[source.id] = source
         return source
 
+    async def delete_source(self, source_id: UUID) -> bool:
+        removed = self.sources.pop(source_id, None)
+        for link_id in [
+            lid for lid, link in self.topic_links.items() if link.source_id == source_id
+        ]:
+            del self.topic_links[link_id]
+        return removed is not None
+
     async def list_sources_due_for_poll(self, now: datetime, limit: int = 100) -> list[Source]:
         due = [
             s
             for s in self.sources.values()
             if s.status in {SourceStatus.HEALTHY, SourceStatus.DEGRADED}
             and (s.next_poll_at is None or s.next_poll_at <= now)
+            and (s.leased_until is None or s.leased_until <= now)
         ]
         return due[:limit]
+
+    async def claim_due_sources_batch(
+        self,
+        now: datetime,
+        *,
+        limit: int = 100,
+        lease_seconds: int = 120,
+    ) -> list[Source]:
+        due = await self.list_sources_due_for_poll(now, limit=limit)
+        lease_until = now + timedelta(seconds=max(10, lease_seconds))
+        claimed: list[Source] = []
+        for s in due:
+            leased = s.model_copy(update={"leased_until": lease_until})
+            self.sources[s.id] = leased
+            claimed.append(leased)
+        return claimed
 
     async def list_stream_sources(self) -> list[Source]:
         return [
@@ -432,15 +550,29 @@ class FakeStorageAdapter:
         )
 
     # Crawl Frontier
-    async def enqueue_frontier_pages(self, pages: list[CrawlFrontierPage]) -> int:
+    async def enqueue_frontier_pages(
+        self, pages: list[CrawlFrontierPage], *, requeue_existing: bool = False
+    ) -> int:
         added = 0
         for page in pages:
-            exists = any(
-                p.domain_id == page.domain_id and p.canonical_url == page.canonical_url
-                for p in self.frontier_pages.values()
+            existing = next(
+                (
+                    p
+                    for p in self.frontier_pages.values()
+                    if p.domain_id == page.domain_id and p.canonical_url == page.canonical_url
+                ),
+                None,
             )
-            if not exists:
+            if existing is None:
                 self.frontier_pages[page.id] = page
+                added += 1
+            elif requeue_existing and existing.status != FrontierPageStatus.RESTRICTED:
+                self.frontier_pages[existing.id] = existing.model_copy(
+                    update={
+                        "next_check_at": min(existing.next_check_at, page.next_check_at),
+                        "heat_score": max(existing.heat_score, page.heat_score),
+                    }
+                )
                 added += 1
         return added
 
@@ -448,11 +580,22 @@ class FakeStorageAdapter:
         self, limit: int = 25, lease_seconds: int = 60
     ) -> list[CrawlFrontierPage]:
         now = datetime.now(UTC)
+        active_pack_ids = {
+            link.pack_id for link in self.topic_links.values() if link.pack_id is not None
+        }
         active_domain_ids = {
             link.domain_id for link in self.topic_links.values() if link.domain_id is not None
+        } | {
+            item.domain_id
+            for item in self.pack_items.values()
+            if item.domain_id is not None and item.pack_id in active_pack_ids
         }
+        candidates = sorted(
+            self.frontier_pages.values(),
+            key=lambda p: (-p.heat_score, p.next_check_at),
+        )
         claimed: list[CrawlFrontierPage] = []
-        for page in list(self.frontier_pages.values()):
+        for page in candidates:
             if len(claimed) >= limit:
                 break
             if page.domain_id not in active_domain_ids:

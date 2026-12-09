@@ -76,6 +76,7 @@ export interface Domain {
   reliability_score: number;
   last_mapped_at: string | null;
   remap_interval_hours: number;
+  emit_recent_hours: number;
   created_at: string;
 }
 
@@ -219,13 +220,90 @@ export interface StreamMessage {
   delivery_count: number;
 }
 
+export interface WorkerHeartbeatView {
+  role: string;
+  alive: boolean;
+  consumer: string | null;
+  pid: number | null;
+  updated_at: string | null;
+}
+
+export interface QueueStreamView {
+  stream: string;
+  length: number;
+  messages: StreamMessage[];
+}
+
+export type TrackingStrategy = "DIRECT_URL" | "DOMAIN_MAP";
+export type TrackingModeOverride = "AUTO" | "DIRECT_URL" | "DOMAIN_MAP";
+
+export interface TrackingPlan {
+  strategy: TrackingStrategy;
+  normalized_target: string;
+  root_domain: string;
+  reason: string;
+  derived_name: string;
+}
+
+export interface UnifiedTrackResponse {
+  plan: TrackingPlan;
+  topic: Topic;
+  source: Source | null;
+  domain: Domain | null;
+  activated_section_ids: string[];
+}
+
+export interface ManagerIncident {
+  id: string;
+  severity: "INFO" | "WARN" | "CRITICAL";
+  category: string;
+  title: string;
+  detail: string;
+  suggested_solution: string;
+  auto_action_taken: string | null;
+  detected_at: string;
+}
+
+export interface ManagerAuditSnapshot {
+  audited_at: string;
+  healthy: boolean;
+  workers_alive: number;
+  workers_total: number;
+  queue_depths: Record<string, number>;
+  dlq_depths: Record<string, number>;
+  incidents: ManagerIncident[];
+  auto_actions: string[];
+}
+
+export interface DailyDigestReport {
+  generated_at: string;
+  window_hours: number;
+  active_topics: number;
+  total_sources: number;
+  healthy_sources: number;
+  degraded_sources: number;
+  detections_last_24h: number;
+  open_incidents: number;
+  summary: string;
+  incidents: ManagerIncident[];
+}
+
 // ---------------------------------------------------------------------------
-// API Key LocalStorage Helpers
+// API Key Storage Helpers (sessionStorage by default; clears when tab closes)
 // ---------------------------------------------------------------------------
 
 export function getStoredApiKey(): string {
   try {
-    return window.localStorage.getItem(API_KEY_STORAGE_KEY) ?? "";
+    const sessionVal = window.sessionStorage.getItem(API_KEY_STORAGE_KEY);
+    if (sessionVal) return sessionVal;
+    // One-time migration from legacy localStorage into sessionStorage
+    const legacyVal = window.localStorage.getItem(API_KEY_STORAGE_KEY);
+    if (legacyVal) {
+      window.sessionStorage.setItem(API_KEY_STORAGE_KEY, legacyVal);
+      window.localStorage.removeItem(API_KEY_STORAGE_KEY);
+      return legacyVal;
+    }
+    return "";
   } catch {
     return "";
   }
@@ -234,10 +312,12 @@ export function getStoredApiKey(): string {
 export function setStoredApiKey(key: string): void {
   try {
     const trimmed = key.trim();
+    // Always clear legacy localStorage copy so keys never persist indefinitely
+    window.localStorage.removeItem(API_KEY_STORAGE_KEY);
     if (trimmed) {
-      window.localStorage.setItem(API_KEY_STORAGE_KEY, trimmed);
+      window.sessionStorage.setItem(API_KEY_STORAGE_KEY, trimmed);
     } else {
-      window.localStorage.removeItem(API_KEY_STORAGE_KEY);
+      window.sessionStorage.removeItem(API_KEY_STORAGE_KEY);
     }
   } catch {
     // Ignore storage quota/privacy mode errors
@@ -246,6 +326,7 @@ export function setStoredApiKey(key: string): void {
 
 export function clearStoredApiKey(): void {
   try {
+    window.sessionStorage.removeItem(API_KEY_STORAGE_KEY);
     window.localStorage.removeItem(API_KEY_STORAGE_KEY);
   } catch {
     // Ignore
@@ -292,11 +373,19 @@ async function parseErrorDetail(res: Response): Promise<string> {
   }
 }
 
+const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+
 async function apiRequest<T>(
   path: string,
-  options: RequestInit & { auth?: boolean } = {}
+  options: RequestInit & { auth?: boolean; timeoutMs?: number } = {}
 ): Promise<T> {
-  const { auth = true, headers: customHeaders, ...rest } = options;
+  const {
+    auth = true,
+    timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+    headers: customHeaders,
+    signal: externalSignal,
+    ...rest
+  } = options;
   const headers = new Headers(customHeaders);
 
   if (rest.body !== undefined && !headers.has("Content-Type")) {
@@ -310,10 +399,41 @@ async function apiRequest<T>(
     }
   }
 
-  const res = await fetch(path, {
-    ...rest,
-    headers,
-  });
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      window.clearTimeout(timer);
+      controller.abort();
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      ...rest,
+      headers,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (timedOut) {
+      throw new ApiError(408, `Request timed out after ${Math.round(timeoutMs / 1000)}s`);
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
+  }
 
   if (!res.ok) {
     const detail = await parseErrorDetail(res);
@@ -340,11 +460,12 @@ export function getHealth(): Promise<HealthResponse> {
 // ---------------------------------------------------------------------------
 
 export function mapDomain(
-  root_domain: string
+  root_domain: string,
+  emit_recent_hours = 24
 ): Promise<{ domain: Domain; queued: boolean }> {
   return apiRequest("/v1/domains/map", {
     method: "POST",
-    body: JSON.stringify({ root_domain }),
+    body: JSON.stringify({ root_domain, emit_recent_hours }),
   });
 }
 
@@ -365,11 +486,22 @@ export function updateDomainScope(
     max_depth?: number | null;
     max_pages?: number | null;
     robots_policy?: RobotsPolicy | null;
+    emit_recent_hours?: number | null;
   }
 ): Promise<{ domain: Domain }> {
   return apiRequest(`/v1/domains/${encodeURIComponent(domainId)}/scope`, {
     method: "PATCH",
     body: JSON.stringify(body),
+  });
+}
+
+export function backfillDomain(
+  domainId: string,
+  emit_recent_hours: number
+): Promise<{ domain: Domain; affected_source_ids: string[] }> {
+  return apiRequest(`/v1/domains/${encodeURIComponent(domainId)}/backfill`, {
+    method: "POST",
+    body: JSON.stringify({ emit_recent_hours }),
   });
 }
 
@@ -510,11 +642,31 @@ export function reprobeSource(
 
 export function adminUpdateSource(
   sourceId: string,
-  body: { status?: SourceStatus | null; poll_interval_sec?: number | null }
+  body: {
+    status?: SourceStatus | null;
+    poll_interval_sec?: number | null;
+    emit_recent_hours?: number | null;
+  }
 ): Promise<{ source: Source }> {
   return apiRequest(`/v1/sources/${encodeURIComponent(sourceId)}/admin`, {
     method: "PATCH",
     body: JSON.stringify(body),
+  });
+}
+
+export function backfillSource(
+  sourceId: string,
+  emit_recent_hours: number
+): Promise<{ source: Source }> {
+  return apiRequest(`/v1/sources/${encodeURIComponent(sourceId)}/backfill`, {
+    method: "POST",
+    body: JSON.stringify({ emit_recent_hours }),
+  });
+}
+
+export function deleteSource(sourceId: string): Promise<void> {
+  return apiRequest(`/v1/sources/${encodeURIComponent(sourceId)}`, {
+    method: "DELETE",
   });
 }
 
@@ -664,10 +816,22 @@ export function connectMatchStream(callbacks: {
     }
   };
 
+  const MAX_RECONNECT_ATTEMPTS = 12;
+
   const scheduleReconnect = (reason: string) => {
     if (closed) return;
     attempt += 1;
-    const delayMs = Math.min(30_000, 1000 * Math.pow(2, Math.min(attempt - 1, 4)));
+    if (attempt > MAX_RECONNECT_ATTEMPTS) {
+      callbacks.onStateChange(
+        "DISCONNECTED",
+        `Stopped reconnecting after ${MAX_RECONNECT_ATTEMPTS} attempts: ${reason}`
+      );
+      return;
+    }
+    const baseDelayMs = Math.min(30_000, 1000 * Math.pow(2, Math.min(attempt - 1, 4)));
+    // Add +/-25% jitter to prevent thundering-herd reconnects on API restart
+    const jitterFactor = 0.75 + Math.random() * 0.5;
+    const delayMs = Math.round(baseDelayMs * jitterFactor);
     callbacks.onStateChange("RECONNECTING", reason);
     retryTimer = window.setTimeout(() => {
       void start();
@@ -759,4 +923,58 @@ export function replayAdminDlq(
     method: "POST",
     body: JSON.stringify(body ?? {}),
   });
+}
+
+export function getAdminWorkers(): Promise<{ workers: WorkerHeartbeatView[] }> {
+  return apiRequest("/v1/admin/workers");
+}
+
+export function getAdminQueues(): Promise<{ queues: QueueStreamView[] }> {
+  return apiRequest("/v1/admin/queues");
+}
+
+export function purgeAdminQueue(
+  stream: DlqStreamName | string,
+  body?: { message_ids?: string[] | null }
+): Promise<{ stream: string; purged_count: number }> {
+  return apiRequest(`/v1/admin/queues/${encodeURIComponent(stream)}/purge`, {
+    method: "POST",
+    body: JSON.stringify(body ?? {}),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Manager Agent & Unified Track
+// ---------------------------------------------------------------------------
+
+export function trackTarget(body: {
+  prompt: string;
+  target: string;
+  lookback_hours?: number;
+  mode?: TrackingModeOverride;
+  name?: string | null;
+  keywords?: string[];
+  negative_keywords?: string[];
+  sensitivity?: TopicSensitivity;
+  tracking_mode_hint?: TrackingModeHint;
+}): Promise<UnifiedTrackResponse> {
+  return apiRequest("/v1/track", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export function getManagerStatus(): Promise<ManagerAuditSnapshot> {
+  return apiRequest("/v1/manager/status");
+}
+
+export function runManagerAudit(auto_heal = true): Promise<ManagerAuditSnapshot> {
+  return apiRequest("/v1/manager/audit", {
+    method: "POST",
+    body: JSON.stringify({ auto_heal }),
+  });
+}
+
+export function getManagerReport(): Promise<DailyDigestReport> {
+  return apiRequest("/v1/manager/report");
 }

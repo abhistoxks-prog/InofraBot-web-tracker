@@ -1,0 +1,6 @@
+# Core System / Engine Rules (copy as `AGENTS.md` inside `core/` or `src/engine/`)
+
+- Keep this folder 100% independent of specific UI frameworks, databases, or third-party vendor SDKs.
+- Communicate with external services only through typed interfaces/adapters defined here.
+- Every core pipeline or state transition must have fast, deterministic unit tests (mocking external I/O).
+- Document public interfaces and data flows with concise docstrings so new integrations are easy to plug in.

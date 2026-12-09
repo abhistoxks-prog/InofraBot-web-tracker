@@ -17,6 +17,7 @@ from api.deps import (
     SettingsDep,
     StorageDep,
     VectorStoreDep,
+    enforce_rate_limit,
     invalidate_kw_scopes,
     scope_keys_from_links,
     sync_topic_vector,
@@ -178,9 +179,13 @@ async def create_topic(
     auth: AuthDep,
     settings: SettingsDep,
     storage: StorageDep,
+    queue: QueueDep,
     vector_store: VectorStoreDep,
     embedder: EmbedderDep,
 ) -> TopicResponse:
+    await enforce_rate_limit(
+        queue, bucket="topics_create", tenant_id=auth.tenant_id, limit=30, window_sec=60
+    )
     name = body.name.strip()
     prompt = body.prompt.strip()
     if not name or not prompt:
@@ -311,7 +316,9 @@ async def delete_topic(
 
     await storage.delete_topic(topic_id)
     for sid in candidate_source_ids:
-        await storage.deactivate_unused_surface(sid)
+        if await storage.deactivate_unused_surface(sid):
+            await queue.purge_stream(PROBE_JOBS_STREAM, source_id=sid)
+            await queue.purge_stream("inofra:raw_sightings", source_id=sid)
     await vector_store.delete_topic_vector(topic_id)
     await invalidate_kw_scopes(queue, scope_keys)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -332,6 +339,9 @@ async def add_topic_subscription(
     embedder: EmbedderDep,
     section_router: SectionRouterDep,
 ) -> AddSubscriptionResponse:
+    await enforce_rate_limit(
+        queue, bucket="topics_subscribe", tenant_id=auth.tenant_id, limit=60, window_sec=60
+    )
     topic = await storage.get_topic(topic_id)
     if topic is None or topic.tenant_id != auth.tenant_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Topic not found")
@@ -432,7 +442,7 @@ async def add_topic_subscription(
         if existing_src_link is not None:
             touched_links.append(existing_src_link)
         else:
-            new_link = await storage.add_topic_source_link(
+            new_link, _ = await storage.ensure_topic_source_link(
                 TopicSourceLink(
                     id=uuid4(),
                     topic_id=topic.id,
@@ -457,7 +467,7 @@ async def add_topic_subscription(
         if existing_dom_link is not None:
             touched_links.append(existing_dom_link)
         else:
-            new_dom_link = await storage.add_topic_source_link(
+            new_dom_link, _ = await storage.ensure_topic_source_link(
                 TopicSourceLink(
                     id=uuid4(),
                     topic_id=topic.id,
@@ -511,7 +521,7 @@ async def add_topic_subscription(
         if existing_pack_link is not None:
             touched_links.append(existing_pack_link)
         else:
-            new_pack_link = await storage.add_topic_source_link(
+            new_pack_link, _ = await storage.ensure_topic_source_link(
                 TopicSourceLink(
                     id=uuid4(),
                     topic_id=topic.id,
@@ -591,7 +601,9 @@ async def remove_topic_subscription(
 
     candidate_source_ids = await _collect_candidate_source_ids_for_links([removed], storage)
     for sid in candidate_source_ids:
-        await storage.deactivate_unused_surface(sid)
+        if await storage.deactivate_unused_surface(sid):
+            await queue.purge_stream(PROBE_JOBS_STREAM, source_id=sid)
+            await queue.purge_stream("inofra:raw_sightings", source_id=sid)
 
     await sync_topic_vector(
         topic,

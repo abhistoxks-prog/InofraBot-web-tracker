@@ -65,6 +65,18 @@ class QueuePort(Protocol):
         self, stream: str, *, message_ids: list[str] | None = None, count: int = 50
     ) -> int: ...
 
+    async def list_stream(self, stream: str, *, count: int = 50) -> list[StreamMessage]: ...
+
+    async def stream_length(self, stream: str) -> int: ...
+
+    async def purge_stream(
+        self,
+        stream: str,
+        *,
+        message_ids: list[str] | None = None,
+        source_id: UUID | None = None,
+    ) -> int: ...
+
     async def claim_and_publish_scrape_trigger(
         self,
         *,

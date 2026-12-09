@@ -107,6 +107,7 @@ services:
       target: browser
     profiles: ["full"]
     command: ["python", "-m", "workers.runner", "probe"]
+    restart: unless-stopped
     init: true
     shm_size: "1gb"
     environment:
@@ -114,6 +115,12 @@ services:
     volumes:
       - fastembed_cache:/var/cache/fastembed
     mem_limit: 1536m
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import os, redis, sys; r = redis.from_url(os.environ['REDIS_URL']); sys.exit(0 if r.exists('inofra:worker:heartbeat:probe') else 1)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     depends_on:
       postgres:
         condition: service_healthy
@@ -129,11 +136,18 @@ services:
       target: browser
     profiles: ["full"]
     command: ["python", "-m", "workers.runner", "poller"]
+    restart: unless-stopped
     init: true
     shm_size: "1gb"
     environment:
       <<: *backend-env
     mem_limit: 1536m
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import os, redis, sys; r = redis.from_url(os.environ['REDIS_URL']); sys.exit(0 if r.exists('inofra:worker:heartbeat:poller') else 1)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     depends_on:
       postgres:
         condition: service_healthy
@@ -147,12 +161,19 @@ services:
       target: ml
     profiles: ["full"]
     command: ["python", "-m", "workers.runner", "matcher"]
+    restart: unless-stopped
     environment:
       <<: *backend-env
       ONNX_EXECUTOR_WORKERS: "2"
     volumes:
       - fastembed_cache:/var/cache/fastembed
     mem_limit: 1536m
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import os, redis, sys; r = redis.from_url(os.environ['REDIS_URL']); sys.exit(0 if r.exists('inofra:worker:heartbeat:matcher') else 1)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 45s
     depends_on:
       postgres:
         condition: service_healthy
@@ -168,9 +189,16 @@ services:
       target: slim
     profiles: ["full"]
     command: ["python", "-m", "workers.runner", "stream"]
+    restart: unless-stopped
     environment:
       <<: *backend-env
     mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import os, redis, sys; r = redis.from_url(os.environ['REDIS_URL']); sys.exit(0 if r.exists('inofra:worker:heartbeat:stream') else 1)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
     depends_on:
       postgres:
         condition: service_healthy
@@ -184,9 +212,16 @@ services:
       target: slim
     profiles: ["full"]
     command: ["python", "-m", "workers.runner", "delivery"]
+    restart: unless-stopped
     environment:
       <<: *backend-env
     mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import os, redis, sys; r = redis.from_url(os.environ['REDIS_URL']); sys.exit(0 if r.exists('inofra:worker:heartbeat:delivery') else 1)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
     depends_on:
       postgres:
         condition: service_healthy

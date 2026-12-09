@@ -1,232 +1,216 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
-  Activity,
   AlertTriangle,
-  CheckCircle2,
   Clock,
   Globe,
-  Layers,
   Loader2,
   RefreshCw,
   Search,
   Shield,
   ShieldAlert,
   Sparkles,
-  XCircle,
 } from "lucide-react";
 import {
   ApiError,
-  getDomainMap,
-  getSource,
-  listDomains,
-  listSources,
+  backfillDomain,
   mapDomain,
-  probeSource,
   updateDomainScope,
-  type DetectionLayer,
   type Domain,
   type DomainScope,
   type DomainSectionMapItem,
-  type ProbeAttempt,
   type RobotsPolicy,
-  type Source,
-  type TrackingModeHint,
 } from "../lib/api";
+import {
+  queryKeys,
+  useDomainMapQuery,
+  useDomainsQuery,
+  useSourcesQuery,
+} from "../lib/queries";
+import { ProbeInspectorPanel } from "./domains/ProbeInspectorPanel";
+import { Badge, Button, Card, Input, Select } from "./ui/primitives";
 
 interface DomainMapAndProbeInspectorProps {
   apiKey: string;
 }
 
-const ALL_DETECTION_LAYERS: {
-  key: DetectionLayer;
-  tier: string;
-  description: string;
-}[] = [
-  { key: "L1_WEBHOOK", tier: "L1", description: "Inbound Signed Push Webhook" },
-  { key: "L1_WEBSUB", tier: "L1", description: "WebSub / PubSubHubbub" },
-  { key: "L1_STREAM", tier: "L1", description: "Live SSE / WebSocket Stream" },
-  { key: "L2_PUBLIC_API", tier: "L2", description: "Curated Public API Adapter" },
-  { key: "L3_FEED", tier: "L3", description: "RSS / Atom / JSON Feed" },
-  { key: "L4_SITEMAP", tier: "L4", description: "Streaming XML / Gzip Sitemap" },
-  {
-    key: "L5_HIDDEN_API",
-    tier: "L5",
-    description: "Replay-Verified Read-Only XHR / GraphQL",
-  },
-  {
-    key: "L6_HTML_DIFF",
-    tier: "L6",
-    description: "JSON-LD / Link-Density / PAGE_DIFF",
-  },
-  {
-    key: "L7_BROWSER",
-    tier: "L7",
-    description: "Headless Playwright Fallback",
-  },
-];
+const EMPTY_DOMAINS: Domain[] = [];
 
-function mappingStatusBadge(status: Domain["mapping_status"]): string {
+function mappingStatusTone(
+  status: Domain["mapping_status"]
+): "success" | "warn" | "danger" | "neutral" {
   switch (status) {
     case "MAPPED":
-      return "border-emerald-500/40 bg-emerald-500/15 text-emerald-300";
+      return "success";
     case "MAPPING":
-      return "border-amber-500/40 bg-amber-500/15 text-amber-300";
+      return "warn";
     case "FAILED":
-      return "border-rose-500/40 bg-rose-500/15 text-rose-300";
+      return "danger";
     default:
-      return "border-slate-600 bg-slate-800 text-slate-300";
+      return "neutral";
   }
+}
+
+function formatQueryError(err: unknown, fallback: string): string {
+  if (err instanceof ApiError) {
+    return `${err.status}: ${err.detail}`;
+  }
+  return fallback;
 }
 
 export function DomainMapAndProbeInspector({
   apiKey,
 }: DomainMapAndProbeInspectorProps) {
+  const queryClient = useQueryClient();
+
   // Part A: Semantic Domain Map state
   const [rootDomainInput, setRootDomainInput] = useState("");
+  const [domainLookbackInput, setDomainLookbackInput] = useState("24");
   const [mappingBusy, setMappingBusy] = useState(false);
-  const [domains, setDomains] = useState<Domain[]>([]);
   const [selectedDomainId, setSelectedDomainId] = useState<string>("");
-  const [domainMapData, setDomainMapData] = useState<{
-    domain: Domain;
-    sections: DomainSectionMapItem[];
-  } | null>(null);
-  const [mapLoading, setMapLoading] = useState(false);
-  const [mapError, setMapError] = useState<string | null>(null);
+  const [mapActionError, setMapActionError] = useState<string | null>(null);
   const [sectionStateFilter, setSectionStateFilter] = useState<
     "ALL" | "ACTIVE" | "DORMANT"
   >("ALL");
   const [sectionQuery, setSectionQuery] = useState("");
 
-  // Admin scope form
+  // Admin scope form drafts — guarded by draftDomainId + isDraftDirty so
+  // background 2-second status polling never clobbers user typing.
+  const [draftDomainId, setDraftDomainId] = useState<string>("");
+  const [isDraftDirty, setIsDraftDirty] = useState(false);
   const [scopeDraft, setScopeDraft] = useState<DomainScope>("DOMAIN_RADAR");
   const [maxDepthDraft, setMaxDepthDraft] = useState("3");
   const [maxPagesDraft, setMaxPagesDraft] = useState("500");
   const [robotsDraft, setRobotsDraft] = useState<RobotsPolicy>("RESPECT");
+  const [domainLookbackDraft, setDomainLookbackDraft] = useState("24");
   const [scopeMessage, setScopeMessage] = useState<string | null>(null);
   const [scopeError, setScopeError] = useState<string | null>(null);
   const [scopeBusy, setScopeBusy] = useState(false);
+  const [backfillBusy, setBackfillBusy] = useState(false);
 
-  // Part B: 7-Layer Probe Inspector state
-  const [probeUrl, setProbeUrl] = useState("");
-  const [probeName, setProbeName] = useState("");
-  const [probeModeHint, setProbeModeHint] = useState<TrackingModeHint>("AUTO");
-  const [emitRecentHours, setEmitRecentHours] = useState("0");
-  const [probeBusy, setProbeBusy] = useState(false);
-  const [probeError, setProbeError] = useState<string | null>(null);
-  const [probeJobId, setProbeJobId] = useState<string | null>(null);
+  // TanStack Query hooks (no refetch storms on domain selection)
+  const domainsQuery = useDomainsQuery(apiKey);
+  const sourcesQuery = useSourcesQuery(apiKey);
 
-  const [sources, setSources] = useState<Source[]>([]);
-  const [inspectedSource, setInspectedSource] = useState<Source | null>(null);
+  const domains = domainsQuery.data ?? EMPTY_DOMAINS;
+  const sources = sourcesQuery.data ?? [];
 
-  const loadDomainsAndSources = useCallback(async () => {
-    if (!apiKey) return;
-    try {
-      const [domRes, srcRes] = await Promise.all([listDomains(), listSources()]);
-      setDomains(domRes.items);
-      setSources(srcRes.items);
-      if (!selectedDomainId && domRes.items.length > 0) {
-        setSelectedDomainId(domRes.items[0].id);
-      }
-    } catch (err) {
-      setMapError(
-        err instanceof ApiError
-          ? `${err.status}: ${err.detail}`
-          : "Failed to load domains"
-      );
-    }
-  }, [apiKey, selectedDomainId]);
+  const effectiveDomainId = selectedDomainId || domains[0]?.id || "";
 
-  useEffect(() => {
-    void loadDomainsAndSources();
-  }, [loadDomainsAndSources]);
+  const cachedMap = queryClient.getQueryData<{
+    domain: Domain;
+    sections: DomainSectionMapItem[];
+  }>(queryKeys.domainMap(apiKey, effectiveDomainId || null));
+  const selectedDomainSummary = domains.find((d) => d.id === effectiveDomainId);
+  const activeMappingStatus =
+    cachedMap?.domain.mapping_status ?? selectedDomainSummary?.mapping_status;
+  const mapRefetchInterval: number | false =
+    activeMappingStatus === "UNMAPPED" || activeMappingStatus === "MAPPING"
+      ? 2000
+      : false;
 
-  const loadSelectedDomainMap = useCallback(
-    async (domainId: string) => {
-      if (!apiKey || !domainId) {
-        setDomainMapData(null);
-        return;
-      }
-      setMapLoading(true);
-      setMapError(null);
-      try {
-        const res = await getDomainMap(domainId);
-        setDomainMapData(res);
-        setScopeDraft(res.domain.scope);
-        setMaxDepthDraft(String(res.domain.max_depth));
-        setMaxPagesDraft(String(res.domain.max_pages));
-        setRobotsDraft(res.domain.robots_policy);
-      } catch (err) {
-        setMapError(
-          err instanceof ApiError
-            ? `${err.status}: ${err.detail}`
-            : "Failed to load domain map"
-        );
-      } finally {
-        setMapLoading(false);
-      }
-    },
-    [apiKey]
+  const domainMapQuery = useDomainMapQuery(
+    apiKey,
+    effectiveDomainId || null,
+    mapRefetchInterval
   );
 
-  useEffect(() => {
-    if (selectedDomainId) {
-      void loadSelectedDomainMap(selectedDomainId);
-    }
-  }, [selectedDomainId, loadSelectedDomainMap]);
+  const domainMapData = domainMapQuery.data ?? null;
+  const loadedDomain = domainMapData?.domain ?? null;
 
-  // Auto-poll while selected domain is UNMAPPED or MAPPING
-  useEffect(() => {
-    const status = domainMapData?.domain.mapping_status;
-    if (!apiKey || !selectedDomainId || (status !== "MAPPING" && status !== "UNMAPPED")) {
-      return;
-    }
-    const timer = window.setInterval(() => {
-      void loadSelectedDomainMap(selectedDomainId);
-    }, 2000);
-    return () => window.clearInterval(timer);
-  }, [apiKey, selectedDomainId, domainMapData?.domain.mapping_status, loadSelectedDomainMap]);
+  // Derived display values for the admin scope form:
+  // Only read from draft state when the user has actively edited the current domain.
+  const usingDraft = Boolean(
+    loadedDomain && isDraftDirty && draftDomainId === loadedDomain.id
+  );
+  const displayedScope: DomainScope = usingDraft
+    ? scopeDraft
+    : (loadedDomain?.scope ?? "DOMAIN_RADAR");
+  const displayedMaxDepth: string = usingDraft
+    ? maxDepthDraft
+    : String(loadedDomain?.max_depth ?? 3);
+  const displayedMaxPages: string = usingDraft
+    ? maxPagesDraft
+    : String(loadedDomain?.max_pages ?? 500);
+  const displayedRobots: RobotsPolicy = usingDraft
+    ? robotsDraft
+    : (loadedDomain?.robots_policy ?? "RESPECT");
+  const displayedLookback: string = usingDraft
+    ? domainLookbackDraft
+    : String(loadedDomain?.emit_recent_hours ?? 24);
 
-  // Auto-poll inspected source while PROBING
-  useEffect(() => {
-    if (!apiKey || !inspectedSource || inspectedSource.status !== "PROBING") {
-      return;
-    }
-    const timer = window.setInterval(() => {
-      void getSource(inspectedSource.id)
-        .then((res) => {
-          setInspectedSource(res.source);
-          setSources((prev) =>
-            prev.map((s) => (s.id === res.source.id ? res.source : s))
-          );
-        })
-        .catch(() => {
-          // Ignore transient poll errors
-        });
-    }, 1500);
-    return () => window.clearInterval(timer);
-  }, [apiKey, inspectedSource]);
+  const patchScopeDraft = (
+    updates: Partial<{
+      scope: DomainScope;
+      maxDepth: string;
+      maxPages: string;
+      robots: RobotsPolicy;
+      lookback: string;
+    }>
+  ) => {
+    if (!loadedDomain) return;
+    const baseScope = usingDraft ? scopeDraft : loadedDomain.scope;
+    const baseMaxDepth = usingDraft
+      ? maxDepthDraft
+      : String(loadedDomain.max_depth);
+    const baseMaxPages = usingDraft
+      ? maxPagesDraft
+      : String(loadedDomain.max_pages);
+    const baseRobots = usingDraft ? robotsDraft : loadedDomain.robots_policy;
+    const baseLookback = usingDraft
+      ? domainLookbackDraft
+      : String(loadedDomain.emit_recent_hours);
+
+    setDraftDomainId(loadedDomain.id);
+    setIsDraftDirty(true);
+    setScopeDraft(updates.scope ?? baseScope);
+    setMaxDepthDraft(updates.maxDepth ?? baseMaxDepth);
+    setMaxPagesDraft(updates.maxPages ?? baseMaxPages);
+    setRobotsDraft(updates.robots ?? baseRobots);
+    setDomainLookbackDraft(updates.lookback ?? baseLookback);
+  };
+
+  const handleSelectDomain = (domainId: string) => {
+    setSelectedDomainId(domainId);
+    setDraftDomainId(domainId);
+    setIsDraftDirty(false);
+    setScopeMessage(null);
+    setScopeError(null);
+  };
+
+  const mapError =
+    mapActionError ??
+    (domainsQuery.error
+      ? formatQueryError(domainsQuery.error, "Failed to load domains")
+      : domainMapQuery.error
+        ? formatQueryError(domainMapQuery.error, "Failed to load domain map")
+        : null);
+
+  const mapLoading = domainMapQuery.isFetching || domainsQuery.isFetching;
 
   const handleMapDomain = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = rootDomainInput.trim();
     if (!cleaned) return;
     setMappingBusy(true);
-    setMapError(null);
+    setMapActionError(null);
     try {
-      const res = await mapDomain(cleaned);
+      const parsedLookback = Number.parseInt(domainLookbackInput, 10);
+      const lookbackHours = Number.isNaN(parsedLookback)
+        ? 24
+        : Math.max(0, Math.min(720, parsedLookback));
+      const res = await mapDomain(cleaned, lookbackHours);
       setRootDomainInput("");
-      setDomains((prev) => {
-        const without = prev.filter((d) => d.id !== res.domain.id);
+      queryClient.setQueryData<Domain[]>(queryKeys.domains(apiKey), (prev) => {
+        const without = (prev ?? []).filter((d) => d.id !== res.domain.id);
         return [res.domain, ...without];
       });
-      setSelectedDomainId(res.domain.id);
-      await loadSelectedDomainMap(res.domain.id);
+      handleSelectDomain(res.domain.id);
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.domainMap(apiKey, res.domain.id),
+      });
     } catch (err) {
-      setMapError(
-        err instanceof ApiError
-          ? `${err.status}: ${err.detail}`
-          : "Failed to map domain"
-      );
+      setMapActionError(formatQueryError(err, "Failed to map domain"));
     } finally {
       setMappingBusy(false);
     }
@@ -239,56 +223,65 @@ export function DomainMapAndProbeInspector({
     setScopeError(null);
     setScopeMessage(null);
     try {
+      const parsedLookback = Number.parseInt(displayedLookback, 10);
+      const lookbackHours = Number.isNaN(parsedLookback)
+        ? 24
+        : Math.max(0, Math.min(720, parsedLookback));
       const res = await updateDomainScope(domainMapData.domain.id, {
-        scope: scopeDraft,
-        max_depth: Number.parseInt(maxDepthDraft, 10) || 3,
-        max_pages: Number.parseInt(maxPagesDraft, 10) || 500,
-        robots_policy: robotsDraft,
+        scope: displayedScope,
+        max_depth: Number.parseInt(displayedMaxDepth, 10) || 3,
+        max_pages: Number.parseInt(displayedMaxPages, 10) || 500,
+        robots_policy: displayedRobots,
+        emit_recent_hours: lookbackHours,
       });
-      setDomainMapData((prev) => (prev ? { ...prev, domain: res.domain } : prev));
-      setDomains((prev) =>
-        prev.map((d) => (d.id === res.domain.id ? res.domain : d))
+      queryClient.setQueryData<{
+        domain: Domain;
+        sections: DomainSectionMapItem[];
+      }>(queryKeys.domainMap(apiKey, res.domain.id), (prev) =>
+        prev ? { ...prev, domain: res.domain } : prev
       );
-      setScopeMessage("Domain scope & crawl limits updated.");
+      queryClient.setQueryData<Domain[]>(queryKeys.domains(apiKey), (prev) =>
+        prev ? prev.map((d) => (d.id === res.domain.id ? res.domain : d)) : prev
+      );
+      setDraftDomainId(res.domain.id);
+      setIsDraftDirty(false);
+      setScopeMessage("Domain scope, crawl limits & lookback updated.");
     } catch (err) {
-      setScopeError(
-        err instanceof ApiError
-          ? `${err.status}: ${err.detail}`
-          : "Failed to update domain scope"
-      );
+      setScopeError(formatQueryError(err, "Failed to update domain scope"));
     } finally {
       setScopeBusy(false);
     }
   };
 
-  const handleProbeUrl = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = probeUrl.trim();
-    if (!trimmed) return;
-    setProbeBusy(true);
-    setProbeError(null);
-    setProbeJobId(null);
+  const handleBackfillDomain = async () => {
+    if (!domainMapData) return;
+    setBackfillBusy(true);
+    setScopeError(null);
+    setScopeMessage(null);
     try {
-      const res = await probeSource({
-        url: trimmed,
-        name: probeName.trim() || null,
-        tracking_mode_hint: probeModeHint,
-        emit_recent_hours: Number.parseInt(emitRecentHours, 10) || 0,
-      });
-      setProbeJobId(res.job_id);
-      setInspectedSource(res.source);
-      setSources((prev) => {
-        const without = prev.filter((s) => s.id !== res.source.id);
-        return [res.source, ...without];
-      });
-    } catch (err) {
-      setProbeError(
-        err instanceof ApiError
-          ? `${err.status}: ${err.detail}`
-          : "Failed to probe source URL"
+      const parsedLookback = Number.parseInt(displayedLookback, 10);
+      const lookbackHours = Number.isNaN(parsedLookback)
+        ? 24
+        : Math.max(0, Math.min(720, parsedLookback));
+      const res = await backfillDomain(domainMapData.domain.id, lookbackHours);
+      queryClient.setQueryData<{
+        domain: Domain;
+        sections: DomainSectionMapItem[];
+      }>(queryKeys.domainMap(apiKey, res.domain.id), (prev) =>
+        prev ? { ...prev, domain: res.domain } : prev
       );
+      queryClient.setQueryData<Domain[]>(queryKeys.domains(apiKey), (prev) =>
+        prev ? prev.map((d) => (d.id === res.domain.id ? res.domain : d)) : prev
+      );
+      setDraftDomainId(res.domain.id);
+      setIsDraftDirty(false);
+      setScopeMessage(
+        `Backfill queued for past ${lookbackHours}h across ${res.affected_source_ids.length} active source(s).`
+      );
+    } catch (err) {
+      setScopeError(formatQueryError(err, "Failed to queue domain backfill"));
     } finally {
-      setProbeBusy(false);
+      setBackfillBusy(false);
     }
   };
 
@@ -320,74 +313,86 @@ export function DomainMapAndProbeInspector({
     [domainMapData]
   );
 
-  const attemptByLayer = useMemo(() => {
-    const map = new Map<DetectionLayer, ProbeAttempt>();
-    for (const att of inspectedSource?.discovered_methods_history ?? []) {
-      map.set(att.layer, att);
-    }
-    return map;
-  }, [inspectedSource]);
-
   if (!apiKey) {
     return (
-      <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-8 text-center">
-        <ShieldAlert className="mx-auto mb-3 h-10 w-10 text-amber-400" />
-        <h2 className="text-lg font-semibold text-slate-100">
+      <Card className="mx-auto max-w-xl p-10 text-center">
+        <ShieldAlert className="mx-auto mb-3 h-9 w-9 text-amber-500" />
+        <h2 className="text-lg font-semibold text-zinc-950">
           API Key Required for Domain Mapping &amp; Probe Inspector
         </h2>
-        <p className="mt-2 text-sm text-slate-400">
+        <p className="mt-2 text-sm text-zinc-600">
           Enter your Bearer API key in the top bar to map domains and run
           7-layer source probes.
         </p>
-      </div>
+      </Card>
     );
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-8">
       {/* ================================================================== */}
       {/* PART A: Semantic Domain Map                                        */}
       {/* ================================================================== */}
-      <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
+      <Card className="p-6 sm:p-8">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="flex items-center gap-2 text-base font-semibold text-slate-100">
-              <Globe className="h-4 w-4 text-cyan-400" />
+            <h2 className="flex items-center gap-2 text-xl font-semibold tracking-tight text-zinc-950">
+              <Globe className="h-4 w-4 text-zinc-700" />
               Semantic Domain Map &amp; Zero-Waste Section Grid
             </h2>
-            <p className="mt-0.5 text-xs text-slate-400">
+            <p className="mt-1 text-sm text-zinc-600">
               Map a bare root domain once to discover parent sections. Only
               sections matched by active topics flip to{" "}
-              <span className="text-emerald-300">ACTIVE</span>; unmatched sections
-              stay <span className="text-slate-300">DORMANT</span> with zero polls.
+              <span className="font-medium text-emerald-700">ACTIVE</span>;
+              unmatched sections stay{" "}
+              <span className="font-medium text-zinc-700">DORMANT</span> with
+              zero polls.
             </p>
           </div>
-          <button
+          <Button
             type="button"
+            variant="secondary"
+            size="md"
             onClick={() => {
-              void loadDomainsAndSources();
-              if (selectedDomainId) void loadSelectedDomainMap(selectedDomainId);
+              setMapActionError(null);
+              void domainsQuery.refetch();
+              void sourcesQuery.refetch();
+              if (effectiveDomainId) void domainMapQuery.refetch();
             }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${mapLoading ? "animate-spin" : ""}`} />
             Refresh Map
-          </button>
+          </Button>
         </div>
 
         {/* Bare Domain Input */}
-        <form onSubmit={(e) => void handleMapDomain(e)} className="mt-4 flex flex-wrap gap-2">
-          <input
+        <form onSubmit={(e) => void handleMapDomain(e)} className="mt-6 flex flex-wrap items-center gap-3">
+          <Input
             type="text"
             value={rootDomainInput}
             onChange={(e) => setRootDomainInput(e.target.value)}
             placeholder="Enter bare root domain (e.g. tsmc.com, openai.com)"
-            className="min-w-[260px] flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+            className="min-w-[260px] flex-1 px-4 py-3 text-sm"
           />
-          <button
+          <label className="flex items-center gap-2 rounded-2xl border border-zinc-200 bg-zinc-50 px-3.5 py-2 text-xs text-zinc-600">
+            <Clock className="h-3.5 w-3.5 text-zinc-500" />
+            <span>Lookback (hrs)</span>
+            <Input
+              type="number"
+              min={0}
+              max={720}
+              value={domainLookbackInput}
+              onChange={(e) => setDomainLookbackInput(e.target.value)}
+              title="Initial lookback window in hours (0-720)"
+              className="w-16 rounded-xl bg-white px-2 py-1 text-center"
+            />
+          </label>
+          <Button
             type="submit"
+            variant="primary"
+            size="lg"
             disabled={mappingBusy || !rootDomainInput.trim()}
-            className="inline-flex items-center gap-2 rounded-lg bg-cyan-600 px-4 py-2 text-sm font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
+            className="py-3"
           >
             {mappingBusy ? (
               <Loader2 className="h-4 w-4 animate-spin" />
@@ -395,54 +400,53 @@ export function DomainMapAndProbeInspector({
               <Sparkles className="h-4 w-4" />
             )}
             Map Domain
-          </button>
+          </Button>
         </form>
 
         {mapError && (
-          <div className="mt-3 flex items-center gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
-            <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
+          <div className="mt-4 flex items-center gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600" />
             <span>{mapError}</span>
           </div>
         )}
 
         {/* Domain Selector + Active Domain Overview */}
-        <div className="mt-4 grid gap-4 lg:grid-cols-12">
-          <div className="space-y-2 lg:col-span-4">
-            <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+        <div className="mt-6 grid gap-6 lg:grid-cols-12">
+          <div className="space-y-3 lg:col-span-4">
+            <div className="text-xs font-medium uppercase tracking-wider text-zinc-500">
               Mapped Domains ({domains.length})
             </div>
-            <div className="max-h-96 space-y-1.5 overflow-y-auto pr-1">
+            <div className="max-h-[28rem] space-y-2 overflow-y-auto pr-1">
               {domains.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-slate-800 p-4 text-xs text-slate-500">
+                <div className="rounded-2xl border border-dashed border-zinc-200 bg-zinc-50/70 p-6 text-center text-xs text-zinc-500">
                   No domains visible yet. Map a bare root domain above.
                 </div>
               ) : (
                 domains.map((dom) => {
-                  const selected = dom.id === selectedDomainId;
+                  const selected = dom.id === effectiveDomainId;
                   return (
                     <button
                       key={dom.id}
                       type="button"
-                      onClick={() => setSelectedDomainId(dom.id)}
-                      className={`w-full rounded-lg border p-3 text-left transition ${
+                      onClick={() => handleSelectDomain(dom.id)}
+                      className={`w-full rounded-2xl border p-3.5 text-left transition ${
                         selected
-                          ? "border-cyan-500/60 bg-cyan-500/10"
-                          : "border-slate-800 bg-slate-950/60 hover:border-slate-700"
+                          ? "border-zinc-900 bg-zinc-50 shadow-xs"
+                          : "border-zinc-200 bg-white hover:border-zinc-300 hover:bg-zinc-50/70"
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-sm font-semibold text-slate-100">
+                        <span className="font-mono text-sm font-semibold text-zinc-950">
                           {dom.root_domain}
                         </span>
-                        <span
-                          className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${mappingStatusBadge(
-                            dom.mapping_status
-                          )}`}
+                        <Badge
+                          tone={mappingStatusTone(dom.mapping_status)}
+                          className="text-[10px] font-semibold"
                         >
                           {dom.mapping_status}
-                        </span>
+                        </Badge>
                       </div>
-                      <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+                      <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-zinc-500">
                         <span>{dom.scope}</span>
                         <span>·</span>
                         <span>{dom.politeness_rpm} rpm</span>
@@ -460,48 +464,44 @@ export function DomainMapAndProbeInspector({
             </div>
           </div>
 
-          <div className="space-y-4 lg:col-span-8">
+          <div className="space-y-5 lg:col-span-8">
             {domainMapData ? (
               <>
                 {/* Domain Summary & Admin Scope Controls */}
-                <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="rounded-2xl border border-zinc-200 bg-zinc-50/70 p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-base font-bold text-slate-100">
+                      <div className="flex items-center gap-2.5">
+                        <span className="font-mono text-base font-semibold text-zinc-950">
                           {domainMapData.domain.root_domain}
                         </span>
-                        <span
-                          className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${mappingStatusBadge(
-                            domainMapData.domain.mapping_status
-                          )}`}
+                        <Badge
+                          tone={mappingStatusTone(domainMapData.domain.mapping_status)}
+                          className="font-semibold"
                         >
                           {domainMapData.domain.mapping_status}
-                        </span>
+                        </Badge>
                       </div>
-                      <div className="mt-1 text-xs text-slate-400">
+                      <div className="mt-1.5 text-xs text-zinc-600">
                         {domainMapData.sections.length} discovered sections ·{" "}
-                        <span className="text-emerald-300">
+                        <span className="font-medium text-emerald-700">
                           {activeSectionCount} ACTIVE
                         </span>{" "}
                         ·{" "}
-                        <span className="text-slate-300">
+                        <span className="text-zinc-700">
                           {domainMapData.sections.length - activeSectionCount} DORMANT
                         </span>
                       </div>
                     </div>
 
                     {domainMapData.domain.discovered_subdomains.length > 0 && (
-                      <div className="flex flex-wrap gap-1">
+                      <div className="flex flex-wrap gap-1.5">
                         {domainMapData.domain.discovered_subdomains
                           .slice(0, 6)
                           .map((sub) => (
-                            <span
-                              key={sub}
-                              className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-slate-300"
-                            >
+                            <Badge key={sub} tone="neutral" className="font-mono">
                               {sub}
-                            </span>
+                            </Badge>
                           ))}
                       </div>
                     )}
@@ -510,93 +510,129 @@ export function DomainMapAndProbeInspector({
                   {/* Admin Scope Toggle */}
                   <form
                     onSubmit={(e) => void handleUpdateScope(e)}
-                    className="mt-3 flex flex-wrap items-end gap-2 border-t border-slate-800 pt-3"
+                    className="mt-4 flex flex-wrap items-end gap-3 border-t border-zinc-200 pt-4"
                   >
                     <div>
-                      <label className="block text-[11px] font-medium text-slate-400">
+                      <label className="block text-[11px] font-medium text-zinc-600">
                         Scope (Admin)
                       </label>
-                      <select
-                        value={scopeDraft}
-                        onChange={(e) => setScopeDraft(e.target.value as DomainScope)}
-                        className="mt-1 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs text-slate-100"
+                      <Select
+                        value={displayedScope}
+                        onChange={(e) =>
+                          patchScopeDraft({ scope: e.target.value as DomainScope })
+                        }
+                        className="mt-1 py-1.5"
                       >
                         <option value="DOMAIN_RADAR">DOMAIN_RADAR</option>
                         <option value="DEEP_CRAWL">DEEP_CRAWL</option>
-                      </select>
+                      </Select>
                     </div>
                     <div>
-                      <label className="block text-[11px] font-medium text-slate-400">
+                      <label className="block text-[11px] font-medium text-zinc-600">
                         Max Depth
                       </label>
-                      <input
+                      <Input
                         type="number"
                         min={1}
                         max={8}
-                        value={maxDepthDraft}
-                        onChange={(e) => setMaxDepthDraft(e.target.value)}
-                        className="mt-1 w-20 rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100"
+                        value={displayedMaxDepth}
+                        onChange={(e) =>
+                          patchScopeDraft({ maxDepth: e.target.value })
+                        }
+                        className="mt-1 w-20 px-2.5 py-1.5"
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-medium text-slate-400">
+                      <label className="block text-[11px] font-medium text-zinc-600">
                         Max Pages
                       </label>
-                      <input
+                      <Input
                         type="number"
                         min={1}
-                        max={100000}
-                        value={maxPagesDraft}
-                        onChange={(e) => setMaxPagesDraft(e.target.value)}
-                        className="mt-1 w-24 rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100"
+                        max={50000}
+                        value={displayedMaxPages}
+                        onChange={(e) =>
+                          patchScopeDraft({ maxPages: e.target.value })
+                        }
+                        className="mt-1 w-24 px-2.5 py-1.5"
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-medium text-slate-400">
+                      <label className="block text-[11px] font-medium text-zinc-600">
+                        Lookback (hrs)
+                      </label>
+                      <Input
+                        type="number"
+                        min={0}
+                        max={720}
+                        value={displayedLookback}
+                        onChange={(e) =>
+                          patchScopeDraft({ lookback: e.target.value })
+                        }
+                        className="mt-1 w-20 px-2.5 py-1.5"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-zinc-600">
                         Robots Policy
                       </label>
-                      <select
-                        value={robotsDraft}
+                      <Select
+                        value={displayedRobots}
                         onChange={(e) =>
-                          setRobotsDraft(e.target.value as RobotsPolicy)
+                          patchScopeDraft({
+                            robots: e.target.value as RobotsPolicy,
+                          })
                         }
-                        className="mt-1 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs text-slate-100"
+                        className="mt-1 py-1.5"
                       >
                         <option value="RESPECT">RESPECT</option>
                         <option value="ADMIN_ALLOW_OVERRIDE">
                           ADMIN_ALLOW_OVERRIDE
                         </option>
-                      </select>
+                      </Select>
                     </div>
-                    <button
+                    <Button
                       type="submit"
+                      variant="primary"
+                      size="sm"
                       disabled={scopeBusy}
-                      className="inline-flex items-center gap-1 rounded-md border border-violet-500/40 bg-violet-500/15 px-3 py-1.5 text-xs font-semibold text-violet-200 hover:bg-violet-500/25 disabled:opacity-50"
                     >
                       <Shield className="h-3.5 w-3.5" />
                       {scopeBusy ? "Updating..." : "Apply Scope"}
-                    </button>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      disabled={backfillBusy}
+                      onClick={() => void handleBackfillDomain()}
+                    >
+                      <Clock className="h-3.5 w-3.5" />
+                      {backfillBusy
+                        ? "Backfilling..."
+                        : `Backfill Past ${displayedLookback || "0"}h`}
+                    </Button>
                   </form>
                   {scopeMessage && (
-                    <p className="mt-2 text-xs text-emerald-300">{scopeMessage}</p>
+                    <p className="mt-3 text-xs text-emerald-700">{scopeMessage}</p>
                   )}
                   {scopeError && (
-                    <p className="mt-2 text-xs text-rose-300">{scopeError}</p>
+                    <p className="mt-3 text-xs text-rose-700">{scopeError}</p>
                   )}
                 </div>
 
                 {/* Section Filters */}
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="inline-flex items-center gap-1 rounded-full border border-zinc-200 bg-zinc-100 p-1">
                     {(["ALL", "ACTIVE", "DORMANT"] as const).map((state) => (
                       <button
                         key={state}
                         type="button"
                         onClick={() => setSectionStateFilter(state)}
-                        className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+                        className={`rounded-full px-3 py-1 text-xs font-medium transition ${
                           sectionStateFilter === state
-                            ? "bg-cyan-600 text-white"
-                            : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                            ? "bg-white text-zinc-950 shadow-sm"
+                            : "text-zinc-600 hover:text-zinc-950"
                         }`}
                       >
                         {state}
@@ -604,85 +640,81 @@ export function DomainMapAndProbeInspector({
                     ))}
                   </div>
                   <div className="relative">
-                    <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" />
-                    <input
+                    <Search className="pointer-events-none absolute left-3 top-2 h-3.5 w-3.5 text-zinc-400" />
+                    <Input
                       type="text"
                       value={sectionQuery}
                       onChange={(e) => setSectionQuery(e.target.value)}
                       placeholder="Filter sections..."
-                      className="rounded-lg border border-slate-700 bg-slate-950 py-1.5 pl-8 pr-3 text-xs text-slate-200 focus:border-cyan-500 focus:outline-none"
+                      className="w-auto rounded-full py-1.5 pl-8 pr-3.5"
                     />
                   </div>
                 </div>
 
                 {/* DomainSection Grid */}
                 {filteredSections.length === 0 ? (
-                  <div className="rounded-lg border border-dashed border-slate-800 p-6 text-center text-xs text-slate-500">
+                  <div className="rounded-2xl border border-dashed border-zinc-200 bg-zinc-50/70 p-8 text-center text-xs text-zinc-500">
                     {domainMapData.domain.mapping_status === "MAPPING"
                       ? "Mapping in progress... polling for discovered sections."
                       : "No sections match the current filter."}
                   </div>
                 ) : (
-                  <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="grid gap-3.5 sm:grid-cols-2">
                     {filteredSections.map(({ section, topic_count }) => {
                       const isActive = section.activation_state === "ACTIVE";
                       return (
                         <div
                           key={section.id}
-                          className={`rounded-lg border p-3.5 transition ${
+                          className={`rounded-2xl border p-4 transition ${
                             isActive
-                              ? "border-emerald-500/40 bg-emerald-500/5"
-                              : "border-slate-800 bg-slate-950/60"
+                              ? "border-emerald-200 bg-emerald-50/70"
+                              : "border-zinc-200 bg-white"
                           }`}
                         >
                           <div className="flex items-start justify-between gap-2">
-                            <h3 className="text-sm font-semibold text-slate-100">
+                            <h3 className="text-sm font-semibold text-zinc-950">
                               {section.section_title}
                             </h3>
-                            <span
-                              className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold ${
-                                isActive
-                                  ? "border-emerald-500/50 bg-emerald-500/20 text-emerald-300"
-                                  : "border-slate-700 bg-slate-800 text-slate-400"
-                              }`}
+                            <Badge
+                              tone={isActive ? "success" : "neutral"}
+                              className="shrink-0 text-[10px] font-semibold"
                             >
                               {section.activation_state}
-                            </span>
+                            </Badge>
                           </div>
 
-                          <div className="mt-1 truncate font-mono text-[11px] text-cyan-300">
+                          <div className="mt-1.5 truncate font-mono text-[11px] text-sky-700">
                             {section.url_prefix}
                           </div>
 
-                          <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
-                            <span className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-300">
-                              {section.category}
-                            </span>
-                            <span className="rounded border border-slate-800 bg-slate-900 px-2 py-0.5 text-slate-400">
+                          <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <Badge tone="neutral">{section.category}</Badge>
+                            <Badge tone="neutral" className="text-zinc-600">
                               via {section.discovery_origin}
-                            </span>
-                            <span className="rounded border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 font-medium text-indigo-300">
+                            </Badge>
+                            <Badge tone="info">
                               {topic_count} topic{topic_count === 1 ? "" : "s"}
-                            </span>
+                            </Badge>
                           </div>
 
                           {section.semantic_summary && (
-                            <p className="mt-2 line-clamp-2 text-xs text-slate-400">
+                            <p className="mt-2.5 line-clamp-2 text-xs text-zinc-600">
                               {section.semantic_summary}
                             </p>
                           )}
 
                           {section.sample_child_titles.length > 0 && (
-                            <div className="mt-2 flex flex-wrap gap-1">
+                            <div className="mt-2.5 flex flex-wrap gap-1.5">
                               {section.sample_child_titles
                                 .slice(0, 3)
                                 .map((title, i) => (
-                                  <span
+                                  <Badge
                                     key={i}
-                                    className="max-w-full truncate rounded bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-400"
+                                    tone="neutral"
+                                    className="max-w-full truncate text-[10px] text-zinc-600"
                                   >
                                     {title}
-                                  </span>
+                                  </Badge>
                                 ))}
                             </div>
                           )}
@@ -693,222 +725,19 @@ export function DomainMapAndProbeInspector({
                 )}
               </>
             ) : (
-              <div className="rounded-lg border border-dashed border-slate-800 p-8 text-center text-xs text-slate-500">
+              <div className="rounded-2xl border border-dashed border-zinc-200 bg-zinc-50/70 p-10 text-center text-xs text-zinc-500">
                 Select a domain on the left or map a new bare root domain to
                 inspect its semantic section grid.
               </div>
             )}
           </div>
         </div>
-      </section>
+      </Card>
 
       {/* ================================================================== */}
       {/* PART B: Live 7-Layer Probe Inspector                               */}
       {/* ================================================================== */}
-      <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="flex items-center gap-2 text-base font-semibold text-slate-100">
-              <Layers className="h-4 w-4 text-cyan-400" />
-              7-Layer Capability Probe Inspector
-            </h2>
-            <p className="mt-0.5 text-xs text-slate-400">
-              Probe any exact URL asynchronously via{" "}
-              <code className="text-cyan-300">POST /v1/sources/probe</code> or
-              select an existing Source to inspect its L1–L7 waterfall trace.
-            </p>
-          </div>
-        </div>
-
-        <form
-          onSubmit={(e) => void handleProbeUrl(e)}
-          className="mt-4 grid gap-2 sm:grid-cols-12"
-        >
-          <input
-            type="url"
-            required
-            value={probeUrl}
-            onChange={(e) => setProbeUrl(e.target.value)}
-            placeholder="https://news.ycombinator.com/ or feed/page URL"
-            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none sm:col-span-5"
-          />
-          <input
-            type="text"
-            value={probeName}
-            onChange={(e) => setProbeName(e.target.value)}
-            placeholder="Optional name"
-            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none sm:col-span-2"
-          />
-          <select
-            value={probeModeHint}
-            onChange={(e) =>
-              setProbeModeHint(e.target.value as TrackingModeHint)
-            }
-            className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-sm text-slate-100 sm:col-span-2"
-          >
-            <option value="AUTO">AUTO</option>
-            <option value="FEED_DISCOVERY">FEED_DISCOVERY</option>
-            <option value="PAGE_DIFF">PAGE_DIFF</option>
-          </select>
-          <input
-            type="number"
-            min={0}
-            max={168}
-            value={emitRecentHours}
-            onChange={(e) => setEmitRecentHours(e.target.value)}
-            title="emit_recent_hours"
-            placeholder="Hours"
-            className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-sm text-slate-100 sm:col-span-1"
-          />
-          <button
-            type="submit"
-            disabled={probeBusy || !probeUrl.trim()}
-            className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-cyan-600 px-3 py-2 text-sm font-semibold text-white hover:bg-cyan-500 disabled:opacity-50 sm:col-span-2"
-          >
-            {probeBusy ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <Activity className="h-4 w-4" />
-            )}
-            Run Probe
-          </button>
-        </form>
-
-        {probeError && (
-          <div className="mt-3 flex items-center gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
-            <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
-            <span>{probeError}</span>
-          </div>
-        )}
-
-        {/* Existing Source selector */}
-        <div className="mt-4 flex flex-wrap items-center gap-2">
-          <label className="text-xs text-slate-400">Inspect existing source:</label>
-          <select
-            value={inspectedSource?.id ?? ""}
-            onChange={(e) => {
-              const found = sources.find((s) => s.id === e.target.value) ?? null;
-              setInspectedSource(found);
-              setProbeJobId(null);
-            }}
-            className="max-w-md rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-200"
-          >
-            <option value="">-- Select a source --</option>
-            {sources.map((src) => (
-              <option key={src.id} value={src.id}>
-                {src.name} ({src.active_method} · {src.status})
-              </option>
-            ))}
-          </select>
-        </div>
-
-        {/* Waterfall Trace */}
-        {inspectedSource && (
-          <div className="mt-4 space-y-3 rounded-lg border border-slate-800 bg-slate-950/80 p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="text-sm font-semibold text-slate-100">
-                    {inspectedSource.name}
-                  </span>
-                  <span className="rounded border border-cyan-500/40 bg-cyan-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-cyan-300">
-                    {inspectedSource.active_method}
-                  </span>
-                  <span className="rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] text-slate-200">
-                    {inspectedSource.tracking_mode}
-                  </span>
-                  <span
-                    className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
-                      inspectedSource.status === "HEALTHY"
-                        ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                        : inspectedSource.status === "PROBING"
-                          ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
-                          : "border-rose-500/40 bg-rose-500/15 text-rose-300"
-                    }`}
-                  >
-                    {inspectedSource.status}
-                  </span>
-                </div>
-                <div className="mt-1 font-mono text-xs text-slate-500">
-                  {inspectedSource.canonical_base_url}
-                  {probeJobId ? ` · job:${probeJobId.slice(0, 8)}` : ""}
-                </div>
-              </div>
-              {inspectedSource.status === "PROBING" && (
-                <span className="inline-flex items-center gap-1.5 text-xs text-amber-300">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  Waiting for probe_worker...
-                </span>
-              )}
-            </div>
-
-            <div className="space-y-2">
-              {ALL_DETECTION_LAYERS.map((layerDef) => {
-                const attempt = attemptByLayer.get(layerDef.key);
-                const isSelected = inspectedSource.active_method === layerDef.key;
-
-                return (
-                  <div
-                    key={layerDef.key}
-                    className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-xs ${
-                      isSelected
-                        ? "border-emerald-500/50 bg-emerald-500/10"
-                        : attempt
-                          ? attempt.succeeded
-                            ? "border-cyan-500/30 bg-cyan-500/5"
-                            : "border-slate-800 bg-slate-900/60"
-                          : "border-slate-800/60 bg-slate-950/40 opacity-60"
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <span className="w-7 rounded bg-slate-800 px-1.5 py-0.5 text-center font-mono text-[10px] font-bold text-slate-300">
-                        {layerDef.tier}
-                      </span>
-                      {attempt ? (
-                        attempt.succeeded ? (
-                          <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                        ) : (
-                          <XCircle className="h-4 w-4 text-rose-400" />
-                        )
-                      ) : (
-                        <Clock className="h-4 w-4 text-slate-600" />
-                      )}
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono font-semibold text-slate-100">
-                            {layerDef.key}
-                          </span>
-                          {isSelected && (
-                            <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
-                              SELECTED
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[11px] text-slate-400">
-                          {attempt?.reason || layerDef.description}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-3 font-mono text-[11px] text-slate-400">
-                      {attempt?.status_code != null && (
-                        <span className="rounded bg-slate-800 px-2 py-0.5 text-slate-200">
-                          HTTP {attempt.status_code}
-                        </span>
-                      )}
-                      {attempt ? (
-                        <span>{attempt.latency_ms} ms</span>
-                      ) : (
-                        <span className="text-slate-600">not attempted</span>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-      </section>
+      <ProbeInspectorPanel apiKey={apiKey} sources={sources} />
     </div>
   );
 }

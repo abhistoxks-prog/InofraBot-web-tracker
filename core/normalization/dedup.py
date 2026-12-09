@@ -103,7 +103,9 @@ class PollerBaseliner:
             if source.emit_recent_hours > 0:
                 cutoff = ref_now - timedelta(hours=source.emit_recent_hours)
                 return [
-                    self._to_sighting(source, item, ref_now)
+                    self._to_sighting(source, item, ref_now).model_copy(
+                        update={"bypass_dedup": True}
+                    )
                     for item in unique_items
                     if item.published_at is not None and _ensure_utc(item.published_at) >= cutoff
                 ]
@@ -234,7 +236,7 @@ class CrossSourceDedupChecker:
 
         Returns ``(is_unique, enriched_sighting)``.
         """
-        if await self.is_duplicate(sighting):
+        if not sighting.bypass_dedup and await self.is_duplicate(sighting):
             return False, sighting
         enriched = await self._attach_shared_peek(sighting)
         return True, enriched

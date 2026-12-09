@@ -15,8 +15,10 @@ __pycache__/
 htmlcov/
 
 # Node / Frontend
+node_modules/
 web/node_modules/
 web/dist/
+*.tsbuildinfo
 
 # OS / Editor
 .DS_Store

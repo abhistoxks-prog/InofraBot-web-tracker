@@ -11,11 +11,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 import inspect
+import json
+import os
 import signal
 import sys
 from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 import redis.asyncio as aioredis
@@ -48,6 +51,7 @@ from integrations.source_adapters.registry import (
 from integrations.storage.postgres import PostgresStorageAdapter
 from integrations.vector.qdrant import QdrantVectorAdapter
 from workers.delivery_worker import DeliveryWorker
+from workers.manager_worker import ManagerWorker
 from workers.matcher_worker import MatcherWorker, build_scope_loader
 from workers.poller_worker import PollerWorker
 from workers.probe_worker import ProbeWorker
@@ -55,13 +59,14 @@ from workers.stream_worker import StreamListenerWorker
 
 logger = get_logger(__name__)
 
-WorkerRole = Literal["probe", "poller", "matcher", "stream", "delivery"]
+WorkerRole = Literal["probe", "poller", "matcher", "stream", "delivery", "manager"]
 VALID_ROLES: tuple[WorkerRole, ...] = (
     "probe",
     "poller",
     "matcher",
     "stream",
     "delivery",
+    "manager",
 )
 
 
@@ -72,9 +77,31 @@ class WorkerRuntime:
     role: WorkerRole
     worker: Any
     settings: Settings
+    queue: RedisStreamsQueueAdapter | None = None
+    consumer_name: str | None = None
     vector_store: QdrantVectorAdapter | None = None
     embedder: OnnxEmbeddingAdapter | None = None
     closers: list[Callable[[], Any]] = field(default_factory=list)
+
+    async def _heartbeat_loop(self, stop: asyncio.Event) -> None:
+        if self.queue is None:
+            return
+        ttl = max(15, self.settings.WORKER_HEARTBEAT_TTL_SEC)
+        interval = max(5.0, ttl / 3.0)
+        key = f"inofra:worker:heartbeat:{self.role}"
+        while not stop.is_set():
+            payload = json.dumps(
+                {
+                    "role": self.role,
+                    "consumer": self.consumer_name or f"{self.role}-{os.getpid()}",
+                    "pid": os.getpid(),
+                    "updated_at": datetime.now(UTC).isoformat(),
+                }
+            )
+            with suppress(Exception):
+                await self.queue.cache_set(key, payload, ttl_sec=ttl)
+            with suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), timeout=interval)
 
     async def prepare(self) -> None:
         """Run lightweight startup preparation (e.g. Qdrant collection setup)."""
@@ -86,6 +113,9 @@ class WorkerRuntime:
         stop = stop_event or asyncio.Event()
         await self.prepare()
         logger.info("worker_starting", role=self.role)
+        heartbeat_task = asyncio.create_task(
+            self._heartbeat_loop(stop), name=f"{self.role}-heartbeat"
+        )
         try:
             if isinstance(self.worker, StreamListenerWorker):
                 async def _watch_stop() -> None:
@@ -103,6 +133,10 @@ class WorkerRuntime:
             else:
                 await self.worker.run_forever(stop)
         finally:
+            stop.set()
+            heartbeat_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await heartbeat_task
             logger.info("worker_stopped", role=self.role)
 
     async def close(self) -> None:
@@ -192,6 +226,8 @@ def build_worker_runtime(
             role=role,
             worker=worker,
             settings=resolved_settings,
+            queue=queue,
+            consumer_name=consumer_name,
             vector_store=vector_store,
             embedder=embedder,
             closers=closers,
@@ -219,11 +255,15 @@ def build_worker_runtime(
             politeness=politeness,
             adapters=adapters,
             max_lastmod_diffs_per_poll=resolved_settings.MAX_LASTMOD_DIFFS_PER_POLL,
+            max_concurrency=resolved_settings.POLLER_MAX_CONCURRENCY,
+            frontier_max_concurrency=resolved_settings.FRONTIER_MAX_CONCURRENCY,
         )
         return WorkerRuntime(
             role=role,
             worker=worker,
             settings=resolved_settings,
+            queue=queue,
+            consumer_name=consumer_name,
             closers=closers,
         )
 
@@ -300,6 +340,8 @@ def build_worker_runtime(
             role=role,
             worker=worker,
             settings=resolved_settings,
+            queue=queue,
+            consumer_name=consumer_name,
             vector_store=vector_store,
             embedder=embedder,
             closers=closers,
@@ -316,6 +358,19 @@ def build_worker_runtime(
             role=role,
             worker=worker,
             settings=resolved_settings,
+            queue=queue,
+            consumer_name=consumer_name,
+            closers=closers,
+        )
+
+    if role == "manager":
+        worker = ManagerWorker(storage=storage, queue=queue)
+        return WorkerRuntime(
+            role=role,
+            worker=worker,
+            settings=resolved_settings,
+            queue=queue,
+            consumer_name=consumer_name,
             closers=closers,
         )
 
@@ -326,11 +381,14 @@ def build_worker_runtime(
         storage=storage,
         dispatcher=dispatcher,
         consumer_name=consumer_name,
+        max_concurrency=resolved_settings.DELIVERY_MAX_CONCURRENCY,
     )
     return WorkerRuntime(
         role=role,
         worker=worker,
         settings=resolved_settings,
+        queue=queue,
+        consumer_name=consumer_name,
         closers=closers,
     )
 

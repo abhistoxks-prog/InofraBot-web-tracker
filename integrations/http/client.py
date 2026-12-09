@@ -46,7 +46,7 @@ class _PinnedNetworkBackend(httpcore.AsyncNetworkBackend):
         pinned = _PINNED_TARGET.get()
         if pinned is not None:
             expected_host, resolved_ip = pinned
-            if host.lower() != expected_host.lower():
+            if host.rstrip(".").lower() != expected_host.rstrip(".").lower():
                 raise httpcore.ConnectError(
                     f"Pinned host mismatch: got {host!r}, expected {expected_host!r}"
                 )

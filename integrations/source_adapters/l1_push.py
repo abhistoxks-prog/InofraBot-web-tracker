@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import re
 import time
@@ -179,7 +180,7 @@ class L1WebSubAdapter:
                     self_url = s
 
         if hub_url is None:
-            h, s = _extract_links_from_markup(resp.body, resp.url)
+            h, s = await asyncio.to_thread(_extract_links_from_markup, resp.body, resp.url)
             hub_url = h
             if self_url is None:
                 self_url = s

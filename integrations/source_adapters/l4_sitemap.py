@@ -4,47 +4,36 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import io
 import queue
 import threading
 import time
-import zlib
-from datetime import UTC, datetime, timedelta
+from contextlib import suppress
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
-from lxml import etree
 
 from core.models.domain import DetectionLayer, Source, TrackingMode, TrackingModeHint
 from core.models.probing import ProbeAttempt, RawItem
-from core.normalization.url import canonicalize_url, registrable_domain
+from core.normalization.sitemap import (
+    DEFAULT_MAX_DECOMPRESSED_BYTES as _DEFAULT_MAX_DECOMPRESSED_BYTES,
+)
+from core.normalization.sitemap import (
+    extract_robots_sitemaps as _extract_robots_sitemaps,
+)
+from core.normalization.sitemap import (
+    iterparse_sitemap_queue_stream as _iterparse_sitemap_stream_sync,
+)
+from core.normalization.url import registrable_domain
 from core.ports.discovery import SitemapEntry
 from core.ports.http import HttpClientPort, HttpResponse
 from core.probing.engine import SourceFetchError
 
 _DEFAULT_MAX_ENTRIES = 5000
 _DEFAULT_MAX_COMPRESSED_BYTES = 52_428_800  # 50 MB
-_DEFAULT_MAX_DECOMPRESSED_BYTES = 52_428_800  # 50 MB
 _DEFAULT_MAX_AGE_DAYS: int | None = None
 _DEFAULT_MAX_CHILD_SITEMAPS = 5
-
-
-def _parse_sitemap_datetime(raw: str | None) -> datetime | None:
-    if not raw:
-        return None
-    cleaned = raw.strip()
-    if not cleaned:
-        return None
-    if len(cleaned) == 10 and cleaned[4] == "-" and cleaned[7] == "-":
-        cleaned = f"{cleaned}T00:00:00+00:00"
-    elif cleaned.endswith("Z"):
-        cleaned = cleaned[:-1] + "+00:00"
-    try:
-        dt = datetime.fromisoformat(cleaned)
-        return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
-    except ValueError:
-        return None
 
 
 def _humanize_url_title(url: str) -> str:
@@ -54,199 +43,6 @@ def _humanize_url_title(url: str) -> str:
     slug = path.split("/")[-1]
     cleaned = slug.replace("-", " ").replace("_", " ").strip()
     return cleaned.title() if cleaned else url
-
-
-class _DecompressingQueueStream(io.RawIOBase):
-    """Streaming binary reader reading chunks from a queue with gzip & byte-cap safety."""
-
-    def __init__(
-        self,
-        chunk_queue: queue.Queue[bytes | BaseException | None],
-        stop_event: threading.Event,
-        *,
-        max_decompressed_bytes: int,
-        force_gzip: bool = False,
-    ) -> None:
-        self._queue = chunk_queue
-        self._stop_event = stop_event
-        self._max_decompressed_bytes = max_decompressed_bytes
-        self._force_gzip = force_gzip
-        self._decompressor: zlib._Decompress | None = None
-        self._gzip_checked = False
-        self._buffer = bytearray()
-        self._eof = False
-        self._decompressed_total = 0
-        self.error: BaseException | None = None
-        self.cap_exceeded = False
-
-    def readable(self) -> bool:
-        return True
-
-    def _pull_next_chunk(self) -> bytes | None:
-        while not self._eof:
-            item = self._queue.get()
-            if item is None:
-                self._eof = True
-                if self._decompressor is not None:
-                    tail = self._decompressor.flush()
-                    if tail:
-                        self._account_decompressed(len(tail))
-                        return tail
-                return None
-            if isinstance(item, BaseException):
-                self.error = item
-                self._eof = True
-                return None
-            if not item:
-                continue
-            if not self._gzip_checked:
-                self._gzip_checked = True
-                if self._force_gzip or item[:2] == b"\x1f\x8b":
-                    self._decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
-            if self._decompressor is not None:
-                # Decompress in bounded steps to enforce byte cap strictly
-                max_out = max(1, self._max_decompressed_bytes - self._decompressed_total + 1)
-                data = self._decompressor.decompress(item, max_length=max_out)
-                self._account_decompressed(len(data))
-                if self._decompressor.unconsumed_tail or self.cap_exceeded:
-                    self.cap_exceeded = True
-                    self._stop_event.set()
-                    self._eof = True
-                    return data
-                if data:
-                    return data
-            else:
-                self._account_decompressed(len(item))
-                return item
-        return None
-
-    def _account_decompressed(self, size: int) -> None:
-        self._decompressed_total += size
-        if self._decompressed_total > self._max_decompressed_bytes:
-            self.cap_exceeded = True
-            self._stop_event.set()
-            self._eof = True
-
-    def readinto(self, b: bytearray | memoryview) -> int:  # type: ignore[override]
-        target_len = len(b)
-        if target_len == 0:
-            return 0
-        while len(self._buffer) < target_len and not self._eof:
-            chunk = self._pull_next_chunk()
-            if chunk is None:
-                break
-            self._buffer.extend(chunk)
-        n = min(target_len, len(self._buffer))
-        if n > 0:
-            b[:n] = self._buffer[:n]
-            del self._buffer[:n]
-        return n
-
-
-def _iterparse_sitemap_stream_sync(
-    chunk_queue: queue.Queue[bytes | BaseException | None],
-    stop_event: threading.Event,
-    *,
-    source_root_domain: str,
-    max_entries: int,
-    max_decompressed_bytes: int,
-    max_age_days: int | None,
-    force_gzip: bool,
-    now: datetime,
-) -> tuple[list[str], list[SitemapEntry], BaseException | None]:
-    stream = _DecompressingQueueStream(
-        chunk_queue,
-        stop_event,
-        max_decompressed_bytes=max_decompressed_bytes,
-        force_gzip=force_gzip,
-    )
-    child_sitemaps: list[str] = []
-    entries: list[SitemapEntry] = []
-    seen_locs: set[str] = set()
-    cutoff = now - timedelta(days=max_age_days) if max_age_days is not None else None
-
-    try:
-        context = etree.iterparse(
-            stream,
-            events=("end",),
-            recover=True,
-            resolve_entities=False,
-            no_network=True,
-        )
-        for _event, elem in context:
-            tag = etree.QName(elem.tag).localname if isinstance(elem.tag, str) else ""
-            if tag == "sitemap":
-                loc_el = elem.find("{*}loc")
-                if loc_el is not None and loc_el.text:
-                    loc = loc_el.text.strip()
-                    if registrable_domain(loc) == source_root_domain:
-                        child_sitemaps.append(loc)
-                elem.clear()
-                while elem.getprevious() is not None:
-                    del elem.getparent()[0]
-            elif tag == "url":
-                loc_el = elem.find("{*}loc")
-                if loc_el is not None and loc_el.text:
-                    raw_loc = loc_el.text.strip()
-                    # Same-registrable-domain <loc> guard
-                    if registrable_domain(raw_loc) == source_root_domain:
-                        try:
-                            canon = canonicalize_url(raw_loc)
-                        except ValueError:
-                            canon = ""
-                        if canon and canon not in seen_locs:
-                            lastmod_el = elem.find("{*}lastmod")
-                            lastmod = _parse_sitemap_datetime(
-                                lastmod_el.text if lastmod_el is not None else None
-                            )
-                            if cutoff is not None and lastmod is not None and lastmod < cutoff:
-                                pass
-                            else:
-                                changefreq_el = elem.find("{*}changefreq")
-                                priority_el = elem.find("{*}priority")
-                                priority_val: float | None = None
-                                if priority_el is not None and priority_el.text:
-                                    try:
-                                        priority_val = float(priority_el.text.strip())
-                                    except ValueError:
-                                        priority_val = None
-                                seen_locs.add(canon)
-                                entries.append(
-                                    SitemapEntry(
-                                        loc=canon,
-                                        lastmod=lastmod,
-                                        changefreq=(
-                                            changefreq_el.text.strip()
-                                            if changefreq_el is not None and changefreq_el.text
-                                            else None
-                                        ),
-                                        priority=priority_val,
-                                    )
-                                )
-                elem.clear()
-                while elem.getprevious() is not None:
-                    del elem.getparent()[0]
-                if len(entries) >= max_entries or stream.cap_exceeded:
-                    stop_event.set()
-                    break
-    except Exception as exc:  # noqa: BLE001
-        if stream.error is None and not entries and not child_sitemaps:
-            return child_sitemaps, entries, exc
-    finally:
-        stop_event.set()
-
-    return child_sitemaps, entries, stream.error
-
-
-def _extract_robots_sitemaps(robots_text: str, root_domain: str) -> list[str]:
-    urls: list[str] = []
-    for line in robots_text.splitlines():
-        stripped = line.strip()
-        if stripped.lower().startswith("sitemap:"):
-            candidate = stripped.split(":", 1)[1].strip()
-            if registrable_domain(candidate) == root_domain:
-                urls.append(candidate)
-    return urls
 
 
 def _extract_html_sitemap_links(html: str, base_url: str, root_domain: str) -> list[str]:
@@ -267,6 +63,20 @@ def _extract_html_sitemap_links(html: str, base_url: str, root_domain: str) -> l
             if registrable_domain(resolved) == root_domain:
                 urls.append(resolved)
     return urls
+
+
+def _put_chunk_sync(
+    q: queue.Queue[bytes | BaseException | None],
+    item: bytes | BaseException | None,
+    stop_event: threading.Event,
+) -> bool:
+    while not stop_event.is_set():
+        try:
+            q.put(item, timeout=0.05)
+            return True
+        except queue.Full:
+            continue
+    return False
 
 
 class L4SitemapAdapter:
@@ -311,11 +121,20 @@ class L4SitemapAdapter:
                 ):
                     if stop_event.is_set():
                         break
-                    await asyncio.to_thread(chunk_queue.put, chunk)
+                    if not await asyncio.to_thread(
+                        _put_chunk_sync, chunk_queue, chunk, stop_event
+                    ):
+                        break
             except BaseException as exc:  # noqa: BLE001
-                await asyncio.to_thread(chunk_queue.put, exc)
+                if not isinstance(exc, asyncio.CancelledError) and not stop_event.is_set():
+                    await asyncio.to_thread(
+                        _put_chunk_sync, chunk_queue, exc, stop_event
+                    )
             finally:
-                await asyncio.to_thread(chunk_queue.put, None)
+                if not stop_event.is_set():
+                    await asyncio.to_thread(
+                        _put_chunk_sync, chunk_queue, None, stop_event
+                    )
 
         producer_task = asyncio.create_task(_producer())
         try:
@@ -332,6 +151,13 @@ class L4SitemapAdapter:
             )
         finally:
             stop_event.set()
+            while True:
+                try:
+                    chunk_queue.get_nowait()
+                except queue.Empty:
+                    break
+            with suppress(queue.Full):
+                chunk_queue.put_nowait(None)
             await producer_task
 
         if err is not None and not entries and not children:

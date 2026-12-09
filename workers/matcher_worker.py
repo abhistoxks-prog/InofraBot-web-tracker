@@ -10,7 +10,6 @@ from pydantic import ValidationError
 
 from core.clustering.engine import StoryClusterEngine
 from core.matching.router import SemanticRouter
-from core.models.domain import TopicStatus
 from core.models.events import RawSighting
 from core.normalization.dedup import CrossSourceDedupChecker
 from core.ports.queue import QueuePort, StreamMessage
@@ -42,29 +41,11 @@ def build_scope_loader(storage: StoragePort) -> ScopeLoader:
             if source is not None:
                 section_id = source.section_id
 
-        topics = await storage.list_active_topics_for_matching()
-        result: dict[UUID, list[str]] = {}
-        for topic in topics:
-            if topic.status != TopicStatus.ACTIVE or not topic.keywords:
-                continue
-            links = await storage.list_topic_links(topic.id)
-            matched_scope = False
-            for link in links:
-                if kind == "source" and (
-                    link.source_id == target_id
-                    or (section_id is not None and link.section_id == section_id)
-                ):
-                    matched_scope = True
-                    break
-                if kind == "domain" and link.domain_id == target_id:
-                    matched_scope = True
-                    break
-                if kind == "pack" and link.pack_id == target_id:
-                    matched_scope = True
-                    break
-            if matched_scope:
-                result[topic.id] = list(topic.keywords)
-        return result
+        return await storage.list_keyword_topics_for_scope(
+            kind=kind,
+            target_id=target_id,
+            section_id=section_id,
+        )
 
     return _load_scope
 

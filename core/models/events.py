@@ -35,6 +35,7 @@ class RawSighting(InofraModel):
     sighted_at: datetime
     entities: list[str] = Field(default_factory=list)
     is_frontier_page: bool = False
+    bypass_dedup: bool = False
 
     @model_validator(mode="after")
     def _validate_origin_present(self) -> RawSighting:

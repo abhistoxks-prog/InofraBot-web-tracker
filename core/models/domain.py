@@ -196,6 +196,7 @@ class Domain(InofraModel):
     reliability_score: float = 1.0
     last_mapped_at: datetime | None = None
     remap_interval_hours: int = 168
+    emit_recent_hours: int = 24
     created_at: datetime
 
 
@@ -247,6 +248,7 @@ class Source(InofraModel):
     min_interval_sec: int = 60
     max_interval_sec: int = 3600
     next_poll_at: datetime | None = None
+    leased_until: datetime | None = None
     status: SourceStatus = SourceStatus.PROBING
     consecutive_failures: int = 0
     baselined_at: datetime | None = None

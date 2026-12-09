@@ -23,6 +23,7 @@ import {
   type Topic,
   type VerifiedMatchEvent,
 } from "../lib/api";
+import { Badge, Button, Card, Input, Select } from "./ui/primitives";
 
 interface RadarFeedProps {
   apiKey: string;
@@ -32,44 +33,52 @@ interface RadarFeedProps {
   onReconnectSse: () => void;
 }
 
-const EVENT_TYPE_STYLES: Record<
+type BadgeTone = "neutral" | "success" | "info" | "warn" | "danger";
+
+const EVENT_TYPE_BADGE: Record<
   StoryEventType,
-  { label: string; className: string }
+  { label: string; tone: BadgeTone }
 > = {
   NEW_STORY: {
     label: "NEW_STORY",
-    className:
-      "border-emerald-500/40 bg-emerald-500/15 text-emerald-300",
+    tone: "success",
   },
   STORY_CORROBORATED: {
     label: "STORY_CORROBORATED",
-    className:
-      "border-amber-500/40 bg-amber-500/15 text-amber-300",
+    tone: "warn",
   },
   PAGE_CHANGED: {
     label: "PAGE_CHANGED",
-    className:
-      "border-sky-500/40 bg-sky-500/15 text-sky-300",
+    tone: "info",
   },
 };
 
-function tierBadge(tier: number): { label: string; className: string } {
+function tierBadge(tier: number): { label: string; tone: BadgeTone } {
   if (tier === 1) {
     return {
       label: "Tier 1 · Keyword / Vector",
-      className: "border-cyan-500/30 bg-cyan-500/10 text-cyan-300",
+      tone: "info",
     };
   }
   if (tier === 2) {
     return {
       label: "Tier 2 · ONNX Reranker",
-      className: "border-indigo-500/30 bg-indigo-500/10 text-indigo-300",
+      tone: "neutral",
     };
   }
   return {
     label: `Tier ${tier} · Gemini Verifier`,
-    className: "border-violet-500/30 bg-violet-500/10 text-violet-300",
+    tone: "neutral",
   };
+}
+
+function isSafeHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
 }
 
 function formatTimestamp(iso: string): string {
@@ -87,17 +96,17 @@ function formatTimestamp(iso: string): string {
 function DiffViewer({ diffSummary }: { diffSummary: string }) {
   const lines = diffSummary.split(/\r?\n/);
   return (
-    <pre className="mt-2 max-h-64 overflow-auto rounded-lg border border-slate-800 bg-slate-950/90 p-3 font-mono text-xs leading-relaxed">
+    <pre className="mt-3 max-h-64 overflow-auto rounded-2xl border border-zinc-200 bg-zinc-50 p-4 font-mono text-xs leading-relaxed">
       {lines.map((line, idx) => {
-        let color = "text-slate-300";
+        let color = "text-zinc-700";
         if (line.startsWith("+") && !line.startsWith("+++")) {
-          color = "bg-emerald-500/10 text-emerald-300";
+          color = "bg-emerald-50 text-emerald-700";
         } else if (line.startsWith("-") && !line.startsWith("---")) {
-          color = "bg-rose-500/10 text-rose-300";
+          color = "bg-rose-50 text-rose-700";
         } else if (line.startsWith("@@")) {
-          color = "text-cyan-400";
+          color = "text-sky-700";
         } else if (line.startsWith("---") || line.startsWith("+++")) {
-          color = "text-slate-500";
+          color = "text-zinc-500";
         }
         return (
           <div key={idx} className={`whitespace-pre-wrap px-1 ${color}`}>
@@ -243,70 +252,66 @@ export function RadarFeed({
 
   if (!apiKey) {
     return (
-      <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-8 text-center">
-        <ShieldAlert className="mx-auto mb-3 h-10 w-10 text-amber-400" />
-        <h2 className="text-lg font-semibold text-slate-100">
+      <Card className="mx-auto max-w-xl p-10 text-center">
+        <ShieldAlert className="mx-auto h-8 w-8 text-amber-600" />
+        <h2 className="mt-4 text-lg font-semibold text-zinc-950">
           API Key Required for Live Radar Feed
         </h2>
-        <p className="mx-auto mt-2 max-w-lg text-sm text-slate-400">
+        <p className="mx-auto mt-2 max-w-lg text-sm text-zinc-600">
           Enter your Bearer API key in the top bar to acquire a single-use SSE
-          stream ticket (<code className="text-cyan-300">POST /v1/events/ticket</code>)
-          and load verified match events.
+          stream ticket (
+          <code className="rounded-full border border-zinc-200 bg-zinc-50 px-2 py-0.5 font-mono text-xs text-zinc-900">
+            POST /v1/events/ticket
+          </code>
+          ) and load verified match events.
         </p>
-      </div>
+      </Card>
     );
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-6">
       {/* Controls & SSE Stream Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-2">
+      <Card className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Badge
+            tone={
+              sseState === "LIVE"
+                ? "success"
+                : sseState === "AUTH_ERROR"
+                  ? "danger"
+                  : "warn"
+            }
+            className="gap-2 px-3 py-1 text-xs"
+          >
             <Radio
-              className={`h-4 w-4 ${
-                sseState === "LIVE"
-                  ? "animate-pulse text-emerald-400"
-                  : sseState === "AUTH_ERROR"
-                    ? "text-rose-400"
-                    : "text-amber-400"
+              className={`h-3.5 w-3.5 ${
+                sseState === "LIVE" ? "animate-pulse" : ""
               }`}
             />
-            <span className="text-sm font-medium text-slate-200">
-              SSE Stream:{" "}
-              <span
-                className={
-                  sseState === "LIVE"
-                    ? "text-emerald-300"
-                    : sseState === "AUTH_ERROR"
-                      ? "text-rose-300"
-                      : "text-amber-300"
-                }
-              >
-                {sseState}
-              </span>
-            </span>
-            {sseError && (
-              <span className="text-xs text-rose-300">({sseError})</span>
-            )}
-          </div>
+            SSE Stream: {sseState}
+          </Badge>
+          {sseError && (
+            <span className="text-xs text-rose-700">({sseError})</span>
+          )}
           {sseState !== "LIVE" && (
-            <button
+            <Button
               type="button"
+              variant="secondary"
+              size="sm"
               onClick={onReconnectSse}
-              className="rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1 text-xs font-medium text-cyan-300 hover:bg-cyan-500/20"
             >
               Reconnect SSE
-            </button>
+            </Button>
           )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <select
+          <Select
             aria-label="Filter by topic"
             value={selectedTopicId}
             onChange={(e) => setSelectedTopicId(e.target.value)}
-            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-200 focus:border-cyan-500 focus:outline-none"
+            className="rounded-full"
           >
             <option value="">All Topics ({topics.length})</option>
             {topics.map((t) => (
@@ -314,60 +319,61 @@ export function RadarFeed({
                 {t.name}
               </option>
             ))}
-          </select>
+          </Select>
 
-          <select
+          <Select
             aria-label="Filter by story event type"
             value={eventTypeFilter}
             onChange={(e) =>
               setEventTypeFilter(e.target.value as StoryEventType | "ALL")
             }
-            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-200 focus:border-cyan-500 focus:outline-none"
+            className="rounded-full"
           >
             <option value="ALL">All Event Types</option>
             <option value="NEW_STORY">NEW_STORY</option>
             <option value="STORY_CORROBORATED">STORY_CORROBORATED</option>
             <option value="PAGE_CHANGED">PAGE_CHANGED</option>
-          </select>
+          </Select>
 
-          <button
+          <Button
             type="button"
+            variant="secondary"
+            size="md"
             onClick={() => void loadFeed()}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-sm font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             Refresh
-          </button>
+          </Button>
         </div>
-      </div>
+      </Card>
 
       {error && (
-        <div className="flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-sm text-rose-200">
-          <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
+        <div className="flex items-center gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+          <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600" />
           <span>{error}</span>
         </div>
       )}
 
       {/* Event Stream List */}
       {mergedEvents.length === 0 && !loading ? (
-        <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/40 p-10 text-center">
-          <Sparkles className="mx-auto mb-2 h-8 w-8 text-slate-600" />
-          <p className="text-sm font-medium text-slate-300">
+        <Card className="bg-zinc-50/70 p-12 text-center">
+          <Sparkles className="mx-auto mb-3 h-8 w-8 text-zinc-400" />
+          <p className="text-sm font-medium text-zinc-900">
             No verified match events yet
           </p>
-          <p className="mt-1 text-xs text-slate-500">
+          <p className="mt-1.5 text-xs text-zinc-500">
             Create a Topic, subscribe to a Domain or Source, and new matches will
             appear here in real time via SSE.
           </p>
-        </div>
+        </Card>
       ) : (
-        <div className="space-y-3">
+        <div className="space-y-4">
           {mergedEvents.map((ev) => {
             const topic = topicMap.get(ev.topic_id);
-            const eventStyle = EVENT_TYPE_STYLES[ev.event_type] ?? {
+            const eventBadge = EVENT_TYPE_BADGE[ev.event_type] ?? {
               label: ev.event_type,
-              className: "border-slate-600 bg-slate-800 text-slate-300",
+              tone: "neutral" as BadgeTone,
             };
             const tier = tierBadge(ev.matched_tier);
             const isLive = liveIdSet.has(ev.id);
@@ -378,90 +384,95 @@ export function RadarFeed({
             return (
               <article
                 key={ev.id}
-                className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 transition hover:border-slate-700"
+                className="group rounded-3xl border border-zinc-200/90 bg-white p-6 shadow-sm transition hover:border-zinc-300 hover:shadow-md"
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     {isLive && (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/40 bg-emerald-500/20 px-2 py-0.5 text-[11px] font-semibold text-emerald-200">
-                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                      <Badge tone="success" className="gap-1.5 font-semibold">
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                         LIVE
-                      </span>
+                      </Badge>
                     )}
-                    <span
-                      className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tracking-wide ${eventStyle.className}`}
-                    >
-                      {eventStyle.label}
-                    </span>
-                    <span className="rounded-full border border-slate-700 bg-slate-800/80 px-2.5 py-0.5 text-[11px] font-medium text-slate-200">
+                    <Badge tone={eventBadge.tone} className="tracking-wide">
+                      {eventBadge.label}
+                    </Badge>
+                    <Badge tone="neutral">
                       {Math.round(ev.confidence * 100)}% conf
-                    </span>
-                    <span
-                      className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${tier.className}`}
-                    >
+                    </Badge>
+                    <Badge tone={tier.tone}>
                       {tier.label}
-                    </span>
+                    </Badge>
                     {topic && (
-                      <span className="rounded-md border border-slate-700 bg-slate-950 px-2 py-0.5 text-xs font-medium text-cyan-300">
+                      <Badge tone="neutral">
                         {topic.name}
-                      </span>
+                      </Badge>
                     )}
                   </div>
-                  <time className="font-mono text-xs text-slate-400">
+                  <time className="font-mono text-xs text-zinc-500">
                     {formatTimestamp(ev.created_at)}
                   </time>
                 </div>
 
-                <div className="mt-2.5">
-                  <a
-                    href={ev.canonical_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 text-base font-semibold text-slate-100 hover:text-cyan-300"
-                  >
-                    <span>{ev.title || ev.canonical_url}</span>
-                    <ExternalLink className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                  </a>
-                  <div className="mt-0.5 truncate font-mono text-xs text-slate-500">
+                <div className="mt-3.5">
+                  {isSafeHttpUrl(ev.canonical_url) ? (
+                    <a
+                      href={ev.canonical_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 text-base font-semibold text-zinc-950 transition hover:text-sky-700"
+                    >
+                      <span>{ev.title || ev.canonical_url}</span>
+                      <ExternalLink className="h-3.5 w-3.5 shrink-0 text-zinc-400 transition group-hover:text-sky-700" />
+                    </a>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 text-base font-semibold text-zinc-950">
+                      <span>{ev.title || ev.canonical_url}</span>
+                    </span>
+                  )}
+                  <div className="mt-1 truncate font-mono text-xs text-zinc-500">
                     {ev.canonical_url}
                   </div>
                   {ev.snippet && (
-                    <p className="mt-2 text-sm leading-relaxed text-slate-300">
+                    <p className="mt-2.5 text-sm leading-relaxed text-zinc-600">
                       {ev.snippet}
                     </p>
                   )}
                 </div>
 
                 {/* Matched Keywords & Cluster Metadata */}
-                <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
-                  {ev.matched_keywords.map((kw) => (
-                    <span
-                      key={kw}
-                      className="rounded border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 font-mono text-[11px] text-cyan-200"
+                <div className="mt-3.5 flex flex-wrap items-center gap-2 text-xs">
+                  {ev.matched_keywords.map((kw, idx) => (
+                    <Badge
+                      key={`${kw}-${idx}`}
+                      tone="neutral"
+                      className="font-mono"
                     >
                       #{kw}
-                    </span>
+                    </Badge>
                   ))}
-                  <span className="font-mono text-[11px] text-slate-500">
+                  <span className="font-mono text-[11px] text-zinc-500">
                     cluster:{ev.story_cluster_id.slice(0, 8)}
                   </span>
-                  <span className="font-mono text-[11px] text-slate-500">
+                  <span className="font-mono text-[11px] text-zinc-500">
                     trigger:{ev.scrape_trigger_id.slice(0, 8)}
                   </span>
                 </div>
 
                 {/* Expandable diff_summary viewer */}
                 {ev.diff_summary && (
-                  <div className="mt-3">
-                    <button
+                  <div className="mt-3.5">
+                    <Button
                       type="button"
+                      variant="secondary"
+                      size="sm"
                       onClick={() =>
                         setExpandedDiffs((prev) => ({
                           ...prev,
                           [ev.id]: !diffExpanded,
                         }))
                       }
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 text-xs font-medium text-sky-300 hover:bg-sky-500/20"
+                      className="border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100"
                     >
                       <FileDiff className="h-3.5 w-3.5" />
                       {diffExpanded ? (
@@ -475,23 +486,23 @@ export function RadarFeed({
                           Inspect diff_summary
                         </>
                       )}
-                    </button>
+                    </Button>
                     {diffExpanded && <DiffViewer diffSummary={ev.diff_summary} />}
                   </div>
                 )}
 
                 {/* Alert Feedback Controls */}
-                <div className="mt-3 border-t border-slate-800/80 pt-3">
+                <div className="mt-4 border-t border-zinc-200 pt-3.5">
                   {feedbackDone ? (
-                    <div className="flex items-center gap-2 text-xs text-emerald-300">
-                      <CheckCircle2 className="h-4 w-4" />
+                    <div className="flex items-center gap-2 text-xs text-emerald-700">
+                      <CheckCircle2 className="h-4 w-4 shrink-0" />
                       <span>
                         Recorded feedback: <strong>{feedbackDone.type}</strong>
                         {feedbackDone.keyword && (
                           <>
                             {" "}
                             · Added negative keyword{" "}
-                            <code className="rounded bg-slate-800 px-1.5 py-0.5 text-amber-300">
+                            <code className="rounded-full border border-zinc-200 bg-zinc-50 px-2 py-0.5 font-mono text-amber-700">
                               {feedbackDone.keyword}
                             </code>
                           </>
@@ -499,19 +510,23 @@ export function RadarFeed({
                       </span>
                     </div>
                   ) : (
-                    <div className="space-y-2">
+                    <div className="space-y-2.5">
                       <div className="flex flex-wrap items-center gap-2">
-                        <button
+                        <Button
                           type="button"
+                          variant="secondary"
+                          size="sm"
                           disabled={submittingFeedback[ev.id]}
                           onClick={() => void handleFeedback(ev.id, "USEFUL")}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-emerald-500/40 hover:text-emerald-300 disabled:opacity-50"
+                          className="hover:border-emerald-300 hover:text-emerald-700"
                         >
                           <ThumbsUp className="h-3.5 w-3.5" />
                           Mark Useful
-                        </button>
-                        <button
+                        </Button>
+                        <Button
                           type="button"
+                          variant="danger"
+                          size="sm"
                           disabled={submittingFeedback[ev.id]}
                           onClick={() =>
                             setFalseAlarmOpen((prev) => ({
@@ -519,16 +534,15 @@ export function RadarFeed({
                               [ev.id]: !isFalseAlarmOpen,
                             }))
                           }
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-xs font-medium text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
                         >
                           <ThumbsDown className="h-3.5 w-3.5" />
                           Mark False Alarm
-                        </button>
+                        </Button>
                       </div>
 
                       {isFalseAlarmOpen && (
-                        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/80 p-2.5">
-                          <input
+                        <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-2.5">
+                          <Input
                             type="text"
                             value={negKeywordDrafts[ev.id] ?? ""}
                             onChange={(e) =>
@@ -538,23 +552,24 @@ export function RadarFeed({
                               }))
                             }
                             placeholder="Optional: Add Negative Keyword (e.g. hiring, webinar)"
-                            className="min-w-[240px] flex-1 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs text-slate-100 placeholder:text-slate-500 focus:border-rose-500 focus:outline-none"
+                            className="min-w-[240px] flex-1 rounded-full focus:border-rose-400"
                           />
-                          <button
+                          <Button
                             type="button"
+                            variant="danger"
+                            size="sm"
                             disabled={submittingFeedback[ev.id]}
                             onClick={() => void handleFeedback(ev.id, "FALSE_ALARM")}
-                            className="rounded-md bg-rose-600 px-3 py-1 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
                           >
                             {submittingFeedback[ev.id]
                               ? "Saving..."
                               : "Confirm False Alarm"}
-                          </button>
+                          </Button>
                         </div>
                       )}
 
                       {feedbackErrors[ev.id] && (
-                        <p className="text-xs text-rose-400">
+                        <p className="text-xs text-rose-600">
                           {feedbackErrors[ev.id]}
                         </p>
                       )}

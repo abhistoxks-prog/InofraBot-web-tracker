@@ -15,7 +15,14 @@ from fastapi import APIRouter, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 
 from api.auth import AuthDep
-from api.deps import QueueDep, StorageDep, invalidate_kw_scopes, scope_keys_from_links
+from api.deps import (
+    QueueDep,
+    SettingsDep,
+    StorageDep,
+    enforce_rate_limit,
+    invalidate_kw_scopes,
+    scope_keys_from_links,
+)
 from core.models.domain import (
     AlertFeedback,
     AlertFeedbackType,
@@ -30,6 +37,7 @@ router = APIRouter(prefix="/v1/events", tags=["events"])
 _SSE_TICKET_PREFIX = "inofra:sse_ticket:"
 _SSE_TICKET_TTL_SEC = 60
 _SSE_KEEPALIVE_SEC = 15.0
+_ACTIVE_SSE_CONNECTIONS: dict[UUID, int] = {}
 
 
 class SseTicketResponse(InofraModel):
@@ -53,6 +61,9 @@ class EventFeedbackResponse(InofraModel):
 
 @router.post("/ticket", status_code=status.HTTP_201_CREATED, response_model=SseTicketResponse)
 async def create_sse_ticket(auth: AuthDep, queue: QueueDep) -> SseTicketResponse:
+    await enforce_rate_limit(
+        queue, bucket="sse_ticket", tenant_id=auth.tenant_id, limit=60, window_sec=60
+    )
     ticket = secrets.token_urlsafe(32)
     payload = json.dumps({"tenant_id": str(auth.tenant_id), "role": auth.role.value})
     await queue.cache_set(
@@ -66,6 +77,7 @@ async def create_sse_ticket(auth: AuthDep, queue: QueueDep) -> SseTicketResponse
 @router.get("/stream")
 async def stream_events(
     queue: QueueDep,
+    settings: SettingsDep,
     ticket: Annotated[str | None, Query()] = None,
 ) -> StreamingResponse:
     cleaned_ticket = (ticket or "").strip()
@@ -91,17 +103,36 @@ async def stream_events(
             detail="Malformed SSE ticket payload",
         ) from exc
 
+    active = _ACTIVE_SSE_CONNECTIONS.get(tenant_id, 0)
+    if active >= settings.SSE_MAX_CONNECTIONS_PER_TENANT:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many concurrent SSE connections for this tenant",
+        )
+    _ACTIVE_SSE_CONNECTIONS[tenant_id] = active + 1
+
     async def _event_stream() -> AsyncIterator[str]:
-        local_q: asyncio.Queue[MatchEventMessage | None] = asyncio.Queue()
+        local_q: asyncio.Queue[MatchEventMessage | None] = asyncio.Queue(
+            maxsize=settings.SSE_QUEUE_MAXSIZE
+        )
 
         async def _pump() -> None:
             try:
                 async for msg in queue.subscribe_sse_events(tenant_id):
-                    await local_q.put(msg)
+                    if local_q.full():
+                        # Drop oldest event under backpressure so slow clients never OOM the API.
+                        with suppress(asyncio.QueueEmpty):
+                            local_q.get_nowait()
+                    with suppress(asyncio.QueueFull):
+                        local_q.put_nowait(msg)
             except asyncio.CancelledError:
                 raise
             finally:
-                await local_q.put(None)
+                if local_q.full():
+                    with suppress(asyncio.QueueEmpty):
+                        local_q.get_nowait()
+                with suppress(asyncio.QueueFull):
+                    local_q.put_nowait(None)
 
         pump_task = asyncio.create_task(_pump())
         # Yield briefly so pubsub subscription registers before flushing connected comment.
@@ -121,6 +152,11 @@ async def stream_events(
             pump_task.cancel()
             with suppress(asyncio.CancelledError):
                 await pump_task
+            remaining = _ACTIVE_SSE_CONNECTIONS.get(tenant_id, 1) - 1
+            if remaining <= 0:
+                _ACTIVE_SSE_CONNECTIONS.pop(tenant_id, None)
+            else:
+                _ACTIVE_SSE_CONNECTIONS[tenant_id] = remaining
 
     return StreamingResponse(
         _event_stream(),

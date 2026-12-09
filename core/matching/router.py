@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -333,7 +334,7 @@ class SemanticRouter:
 
         active_topics = {
             t.id: t
-            for t in await self._storage.list_active_topics_for_matching()
+            for t in await self._storage.get_topics_by_ids(candidate_ids)
             if t.status == TopicStatus.ACTIVE
         }
 
@@ -367,16 +368,23 @@ class SemanticRouter:
         decisions: list[TopicMatchDecision] = []
         uncached: list[tuple[Topic, str]] = []
 
-        # Text-hashed Prompt Cache check
-        for topic in gated_topics:
-            cache_key = compute_prompt_cache_key(
+        # Text-hashed Prompt Cache check (batched concurrently)
+        cache_keys = [
+            compute_prompt_cache_key(
                 canonical_url=sighting.canonical_url,
                 evaluated_text=evaluated_text,
                 topic_prompt=topic.prompt,
                 complex_rule=topic.complex_rule,
                 reranker_model_id=self._reranker.model_id,
             )
-            cached_raw = await self._queue.cache_get(cache_key)
+            for topic in gated_topics
+        ]
+        cached_values = await asyncio.gather(
+            *(self._queue.cache_get(k) for k in cache_keys)
+        )
+        for topic, cache_key, cached_raw in zip(
+            gated_topics, cache_keys, cached_values, strict=True
+        ):
             if cached_raw is not None:
                 try:
                     cached_obj = json.loads(cached_raw)
@@ -415,13 +423,15 @@ class SemanticRouter:
 
                 if rerank_score >= pass_thresh:
                     t2_passed = True
+                elif tier1_score >= semantic_fast_thresh and (
+                    rerank_score >= 0.05 or tier1_score >= 0.80
+                ):
+                    # High bi-encoder cosine catches strong semantic matches even when
+                    # MS-MARCO cross-encoder falls in the ambiguous band (e.g. short titles).
+                    t2_passed = True
+                    confidence = max(float(rerank_score), float(tier1_score))
                 elif rerank_score >= ambig_low:
                     t2_ambig = True
-                elif tier1_score >= semantic_fast_thresh:
-                    # Empirical calibration: high bi-encoder cosine catches zero-keyword-overlap
-                    # semantic paraphrases where MS-MARCO cross-encoders assign low logits.
-                    t2_passed = True
-                    confidence = float(tier1_score)
                 elif matched_kw and tier1_score >= 0.25:
                     t2_ambig = True
                     confidence = max(float(rerank_score), float(tier1_score))

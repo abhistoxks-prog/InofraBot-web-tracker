@@ -62,7 +62,7 @@ class DomainSectionRouter:
 
         for match in matches:
             if match.section_id not in existing_section_ids:
-                await self._storage.add_topic_source_link(
+                await self._storage.ensure_topic_source_link(
                     TopicSourceLink(
                         id=uuid4(),
                         topic_id=topic.id,

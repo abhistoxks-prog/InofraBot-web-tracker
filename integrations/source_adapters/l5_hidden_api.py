@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -30,10 +31,10 @@ _STRIPPED_EXACT_HEADERS: frozenset[str] = frozenset(
     }
 )
 _STRIPPED_PREFIX_HEADERS: tuple[str, ...] = ("x-csrf-", "x-xsrf-")
-_GQL_COMMENT_RE = re.compile(r"#[^\r\n]*")
-_GQL_STRING_RE = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\])*"')
-_GQL_DISALLOWED_OP_RE = re.compile(r"(?:^|[;\s}])(?:mutation|subscription)\b", re.IGNORECASE)
-_GQL_ALLOWED_START_RE = re.compile(r"^\s*(?:query\b|\{|fragment\b)", re.IGNORECASE)
+_GQL_STRING_OR_COMMENT_RE = re.compile(
+    r'"""(?:\\"""|[\s\S])*?"""|"(?:\\.|[^"\\])*"|#[^\r\n]*'
+)
+_GQL_TOKEN_RE = re.compile(r"\.\.\.|[{}()\[\]:=!@$]|[^\s{}()\[\]:=!@$]+")
 
 _URL_KEYS = ("url", "link", "html_url", "permalink", "href", "canonical_url", "uri")
 _TITLE_KEYS = ("title", "headline", "name", "subject")
@@ -72,6 +73,45 @@ def sanitize_replay_headers(headers: dict[str, str] | None) -> dict[str, str]:
     return cleaned
 
 
+def _is_read_only_graphql_document(query: str) -> bool:
+    """Validate that a GraphQL document contains only read-only query/fragment definitions."""
+    stripped = _GQL_STRING_OR_COMMENT_RE.sub(" ", query)
+    # GraphQL §2.1.7 Ignored tokens: UnicodeBOM (\ufeff), whitespace, line terminators, comma (,)
+    normalized = stripped.replace("\ufeff", " ").replace(",", " ").replace(";", " ")
+    tokens = _GQL_TOKEN_RE.findall(normalized)
+    if not tokens:
+        return False
+
+    brace_depth = 0
+    paren_depth = 0
+    has_selection_set = False
+    prev_token = ""
+
+    for tok in tokens:
+        low = tok.lower()
+        if tok == "{":
+            brace_depth += 1
+            has_selection_set = True
+        elif tok == "}":
+            brace_depth -= 1
+            if brace_depth < 0:
+                return False
+        elif tok == "(":
+            paren_depth += 1
+        elif tok == ")":
+            paren_depth -= 1
+            if paren_depth < 0:
+                return False
+        elif brace_depth == 0 and paren_depth == 0:
+            if low in {"mutation", "subscription"} and prev_token not in {"$", "@", "on"}:
+                return False
+            if prev_token in {"", "}"} and low not in {"query", "fragment"}:
+                return False
+        prev_token = low
+
+    return brace_depth == 0 and paren_depth == 0 and has_selection_set
+
+
 def is_read_only_graphql_query(post_data: str | None) -> bool:
     """Return True iff post_data is a JSON-encoded read-only GraphQL query (never mutation)."""
     if not post_data or not post_data.strip():
@@ -91,10 +131,7 @@ def is_read_only_graphql_query(post_data: str | None) -> bool:
         query = op.get("query")
         if not isinstance(query, str) or not query.strip():
             return False
-        stripped = _GQL_STRING_RE.sub('""', _GQL_COMMENT_RE.sub("", query))
-        if _GQL_DISALLOWED_OP_RE.search(stripped):
-            return False
-        if not _GQL_ALLOWED_START_RE.match(stripped):
+        if not _is_read_only_graphql_document(query):
             return False
     return True
 
@@ -329,8 +366,11 @@ class L5HiddenApiAdapter:
                 last_reason = reason
                 continue
 
-            items, detected_path = _extract_raw_items_from_json(
-                payload, url, max_items=self._max_items
+            items, detected_path = await asyncio.to_thread(
+                _extract_raw_items_from_json,
+                payload,
+                url,
+                max_items=self._max_items,
             )
             if not items:
                 last_reason = "JSON replay returned no extractable item list"
@@ -391,7 +431,8 @@ class L5HiddenApiAdapter:
                 parse_failed=(status < 400),
             )
 
-        items, _ = _extract_raw_items_from_json(
+        items, _ = await asyncio.to_thread(
+            _extract_raw_items_from_json,
             payload,
             source.canonical_base_url,
             items_path=str(items_path) if items_path else None,

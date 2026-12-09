@@ -175,6 +175,36 @@ class FakeQueueAdapter:
         self.dlqs[dlq_stream] = remaining
         return replayed
 
+    async def list_stream(self, stream: str, *, count: int = 50) -> list[StreamMessage]:
+        return self.streams[stream][:count]
+
+    async def stream_length(self, stream: str) -> int:
+        return len(self.streams[stream])
+
+    async def purge_stream(
+        self,
+        stream: str,
+        *,
+        message_ids: list[str] | None = None,
+        source_id: UUID | None = None,
+    ) -> int:
+        items = self.streams[stream]
+        if message_ids is not None:
+            id_set = set(message_ids)
+            kept = [m for m in items if m.message_id not in id_set]
+            removed = len(items) - len(kept)
+            self.streams[stream] = kept
+            return removed
+        if source_id is not None:
+            sid_str = str(source_id)
+            kept = [m for m in items if str(m.payload.get("source_id", "")) != sid_str]
+            removed = len(items) - len(kept)
+            self.streams[stream] = kept
+            return removed
+        removed = len(items)
+        self.streams[stream] = []
+        return removed
+
     async def claim_and_publish_scrape_trigger(
         self,
         *,
