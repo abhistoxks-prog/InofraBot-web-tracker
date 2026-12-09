@@ -9,6 +9,7 @@
 [![React 19](https://img.shields.io/badge/React-19%20%2B%20Radix%20UI-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev/)
 [![ONNX Local ML](https://img.shields.io/badge/ONNX-Local%203--Tier%20Brain-7C3AED?style=flat-square)](https://onnxruntime.ai/)
 [![Docker Ready](https://img.shields.io/badge/Docker-Full%20Stack-2496ED?style=flat-square&logo=docker&logoColor=white)](./docker-compose.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg?style=flat-square)](./LICENSE)
 
 *Give the tracker a topic prompt and any URL or domain. Its deterministic **Manager Agent** plans the best detection strategy, filters updates with a **local semantic engine**, and delivers matching page URLs via **live SSE** and **HMAC-signed webhooks**.*
 
