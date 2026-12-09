@@ -108,7 +108,7 @@ class SSRFHttpClient:
         self,
         *,
         resolver: ResolverFn | None = None,
-        user_agent: str = "InofraTracker/1.0 (+mailto:alerts@inofra.local)",
+        user_agent: str = "WebTracker/1.0 (+mailto:alerts@example.com)",
         max_redirects: int = 5,
         allowed_schemes: Sequence[str] = ("http", "https"),
         transport: httpx.AsyncBaseTransport | None = None,

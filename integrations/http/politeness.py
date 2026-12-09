@@ -172,7 +172,7 @@ class DomainPolitenessLimiter:
         *,
         store: PolitenessStorePort,
         http_client: HttpClientPort,
-        user_agent: str = "InofraTracker/1.0 (+mailto:alerts@inofra.local)",
+        user_agent: str = "WebTracker/1.0 (+mailto:alerts@example.com)",
         robots_cache_ttl_sec: int = 86_400,
         robots_error_ttl_sec: int = 60,
     ) -> None:

@@ -19,7 +19,7 @@ from playwright.async_api import (
 from core.ports.http import SniffedApiEndpoint
 from integrations.http.ssrf import ResolverFn, SSRFError, async_validate_safe_url
 
-_DEFAULT_USER_AGENT = "InofraTracker/1.0 (+mailto:alerts@inofra.local)"
+_DEFAULT_USER_AGENT = "WebTracker/1.0 (+mailto:alerts@example.com)"
 _MAX_SNIFF_BODY_BYTES = 65_536
 
 

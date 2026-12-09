@@ -35,7 +35,7 @@ def _resolve_contact_email(
     try:
         return get_settings().INOFRA_CONTACT_EMAIL
     except Exception:  # noqa: BLE001
-        return "alerts@inofra.local"
+        return "alerts@example.com"
 
 
 def build_default_adapters(

@@ -23,3 +23,9 @@ web/dist/
 # OS / Editor
 .DS_Store
 Thumbs.db
+
+# Local AI assistant workspace configs (keep local, never publish)
+.agents/
+GEMINI.md
+*-AGENTS.md.template
+docs/superpowers/

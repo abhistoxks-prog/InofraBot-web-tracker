@@ -30,7 +30,7 @@ class L2PublicApiAdapter:
         self,
         http_client: HttpClientPort,
         *,
-        contact_email: str = "alerts@inofra.local",
+        contact_email: str = "alerts@example.com",
         max_items: int = 25,
         providers: Sequence[CuratedApiProvider] | None = None,
     ) -> None:

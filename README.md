@@ -91,38 +91,25 @@ Built with **React 19, Vite, Tailwind CSS v4, Radix UI, and TanStack Query**:
 
 ---
 
-## Quick Local Setup (5 Steps)
+## Quick Local Setup (2 Steps)
 
 **Prerequisites:** Python `3.11+`, [`uv`](https://docs.astral.sh/uv/), Node.js `20+`, and Docker Desktop.
 
-### 1. Clone & Create `.env`
+### 1. Clone & Run the One-Command Installer
 ```powershell
 git clone https://github.com/abhistoxks-prog/InofraBot-web-tracker.git
 cd InofraBot-web-tracker
-Copy-Item .env.example .env
+python scripts/setup.py
 ```
+`scripts/setup.py` automatically:
+- Generates `.env` with fresh random encryption, Admin API, and Metrics keys (and prints your Admin API key once).
+- Installs Python dependencies, Playwright Chromium, and React frontend packages.
 
-### 2. Generate Security Keys in `.env`
-Generate a Fernet encryption key for webhook secrets:
+### 2. Start Everything
 ```powershell
-uv run python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
-```
-Update `.env` with:
-- `WEBHOOK_ENCRYPTION_KEYS=<generated-fernet-key>`
-- `BOOTSTRAP_ADMIN_API_KEY=<your-strong-admin-api-key>`
-
-### 3. Install Dependencies
-```powershell
-uv sync --dev
-uv run playwright install chromium
-npm --prefix web install
-```
-
-### 4. Start the Full Local Stack (One Command on Windows)
-```powershell
+# Windows (boots Docker infra, runs DB migrations, starts API + 6 workers + React UI)
 .\start-backend.ps1 -WithWeb
 ```
-This automatically starts **Postgres 16, Redis 7, and Qdrant** in Docker (`--wait`), runs `alembic upgrade head`, and launches the API, all 6 workers (`probe`, `poller`, `matcher`, `stream`, `delivery`, `manager`), and the Vite UI.
 
 <details>
 <summary>Linux / macOS Manual Startup Commands</summary>
@@ -139,8 +126,7 @@ npm --prefix web run dev
 
 </details>
 
-### 5. Connect in the Browser
-Open **`http://localhost:5173`**, paste your `BOOTSTRAP_ADMIN_API_KEY` into the top-right **API Key** bar, and click **Connect**.
+Open **`http://localhost:5173`**, paste the **Admin API Key** printed by `setup.py` into the top-right bar, and click **Connect**.
 
 ---
 
