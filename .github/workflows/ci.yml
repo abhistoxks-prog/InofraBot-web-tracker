@@ -52,6 +52,9 @@ jobs:
       - name: Run ruff lint
         run: uv run ruff check core integrations workers api tests scripts
 
+      - name: Run database migrations
+        run: uv run alembic upgrade head
+
       - name: Run pytest
         run: uv run pytest tests/core tests/api tests/workers -q
 
