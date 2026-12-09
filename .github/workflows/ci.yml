@@ -10,6 +10,33 @@ jobs:
   backend:
     name: Backend (Lint & Unit/API Tests)
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: inofra
+          POSTGRES_PASSWORD: inofra
+          POSTGRES_DB: inofra
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U inofra -d inofra"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      qdrant:
+        image: qdrant/qdrant:v1.13.4
+        ports:
+          - 6333:6333
     steps:
       - uses: actions/checkout@v4
 
