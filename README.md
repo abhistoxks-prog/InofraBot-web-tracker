@@ -45,7 +45,7 @@
 
 ---
 
-## Why Use This?
+## Features
 
 Most web trackers either poll every page with a slow headless browser or require brittle CSS selectors for every site. This system solves both:
 
@@ -110,13 +110,6 @@ When probing any source, the engine stops at the **cheapest, fastest layer** tha
 - **Tier 2 (Precision):** Local ONNX cross-encoder reranker with a fast-pass guard that rejects `0.0000` false positives.
 - **Tier 3 (Optional Complex Rules):** Optional LLM verifier (`GEMINI_API_KEY`) with per-tenant daily quotas and fail-closed error handling.
 - **Atomic Deduplication & Story Clustering:** Deduplicates cross-source sightings into `StoryCluster` events (`NEW_STORY`, `STORY_CORROBORATED`, `PAGE_CHANGED`).
-
-### 4. Minimal White Control Plane UI (`web/`)
-Built with **React 19, Vite, Tailwind CSS v4, Radix UI, and TanStack Query**:
-- **Auto-Track (Main Workspace):** Enter a topic + URL/domain + past lookback timer (`Live only`, `24h`, `72h`, `7d`, or custom hours), toggle optional domain auto-discovery, and view live detections with clickable page URLs.
-- **Live Queue Monitor:** Header modal showing real-time counts and payloads across all worker streams with 1-click job removal or queue clearing.
-- **Manager Agent & Daily Digest:** Live incident alerts, **Audit Now**, and **24h Daily Report** modal.
-- **Advanced Tabs:** `Radar Feed`, `Topics & Packs` (with outbound webhooks), `Domain Map` (7-layer probe trace + section grid), and `Health & DLQ` (5/5 worker heartbeats, source controls, DLQ replay).
 
 ---
 
@@ -228,7 +221,7 @@ Because `core/` depends only on `typing.Protocol` interfaces in [`core/ports/`](
 
 ---
 
-## Project Structure
+## Structure
 
 ```text
 core/             Pure domain logic, Manager Agent (planner + auditor), semantic router, ports
