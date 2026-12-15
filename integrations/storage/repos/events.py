@@ -255,16 +255,35 @@ class EventsRepoMixin:
             return _row_to_event(row) if row is not None else None
 
     async def record_alert_feedback(self, feedback: AlertFeedback) -> AlertFeedback:
-        row = AlertFeedbackRow(
-            id=feedback.id,
-            event_id=feedback.event_id,
-            tenant_id=feedback.tenant_id,
-            topic_id=feedback.topic_id,
-            feedback_type=feedback.feedback_type.value,
-            added_negative_keyword=feedback.added_negative_keyword,
-            created_at=feedback.created_at,
-        )
+        saved, _ = await self.record_alert_feedback_idempotent(feedback)
+        return saved
+
+    async def record_alert_feedback_idempotent(
+        self, feedback: AlertFeedback
+    ) -> tuple[AlertFeedback, bool]:
         async with self._session_factory() as session:
             async with session.begin():
-                session.add(row)
-        return _row_to_feedback(row)
+                inserted_id = await session.scalar(
+                    pg_insert(AlertFeedbackRow)
+                    .values(
+                        id=feedback.id,
+                        event_id=feedback.event_id,
+                        tenant_id=feedback.tenant_id,
+                        topic_id=feedback.topic_id,
+                        feedback_type=feedback.feedback_type.value,
+                        origin=feedback.origin.value,
+                        reason=feedback.reason,
+                        added_negative_keyword=feedback.added_negative_keyword,
+                        created_at=feedback.created_at,
+                    )
+                    .on_conflict_do_nothing(index_elements=["event_id", "origin"])
+                    .returning(AlertFeedbackRow.id)
+                )
+                row = await session.scalar(
+                    select(AlertFeedbackRow).where(
+                        AlertFeedbackRow.event_id == feedback.event_id,
+                        AlertFeedbackRow.origin == feedback.origin.value,
+                    )
+                )
+                assert row is not None
+                return _row_to_feedback(row), inserted_id is not None

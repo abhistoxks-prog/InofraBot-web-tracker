@@ -2,28 +2,96 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import asyncio
+import logging
+import re
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from uuid import uuid4
 
-from fastapi import Depends, FastAPI, Response
+import structlog
+from fastapi import Depends, FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import ValidationError
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from api.auth import verify_metrics_bearer
 from api.bootstrap import bootstrap_admin_if_configured
-from api.deps import ControlPlaneServices, SettingsDep
-from api.routes import admin, domains, events, ingest, manager, packs, sources, topics, webhooks
+from api.deps import ControlPlaneServices, SettingsDep, get_services
+from api.routes import (
+    admin,
+    domains,
+    events,
+    ingest,
+    manager,
+    packs,
+    sources,
+    tenants,
+    topics,
+    webhooks,
+)
 from core.config import Settings, get_settings
 from core.domain_mapping.section_router import DomainSectionRouter
 from core.ports.ml import EmbeddingPort
 from core.ports.queue import QueuePort
 from core.ports.storage import StoragePort
 from core.ports.vector import VectorStorePort
-from core.telemetry import configure_logging, get_metrics_bytes
+from core.telemetry import configure_logging, get_logger, get_metrics_bytes
 from integrations.ml.onnx_embedder import OnnxEmbeddingAdapter
 from integrations.queue.redis_streams import RedisStreamsQueueAdapter
 from integrations.storage.postgres import PostgresStorageAdapter
 from integrations.vector.qdrant import QdrantVectorAdapter
+
+logger = get_logger(__name__)
+
+REQUEST_ID_HEADER = "X-Request-ID"
+_SAFE_REQUEST_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+
+
+class RequestIdMiddleware:
+    """Pure-ASGI middleware: propagate/generate ``X-Request-ID`` and bind it to every log line.
+
+    Implemented as raw ASGI (not ``BaseHTTPMiddleware``) so long-lived SSE streams are never
+    buffered or wrapped in an extra task.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        incoming = ""
+        for raw_name, raw_value in scope.get("headers", []):
+            if raw_name.lower() == b"x-request-id":
+                incoming = raw_value.decode("latin-1").strip()
+                break
+        # Never trust arbitrary client input in logs: accept only short, safe identifiers.
+        request_id = incoming if _SAFE_REQUEST_ID.match(incoming) else uuid4().hex
+
+        async def _send(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers", []))
+                headers.append((b"x-request-id", request_id.encode("latin-1")))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        with structlog.contextvars.bound_contextvars(request_id=request_id):
+            await self.app(scope, receive, _send)
+
+
+async def _check_dependency(
+    name: str, probe: Callable[[], Awaitable[None]], timeout_sec: float
+) -> tuple[str, bool]:
+    try:
+        await asyncio.wait_for(probe(), timeout=timeout_sec)
+        return name, True
+    except Exception as exc:  # noqa: BLE001 - readiness must never raise
+        logger.warning("readiness_check_failed", dependency=name, error=type(exc).__name__)
+        return name, False
 
 
 def create_app(
@@ -36,7 +104,10 @@ def create_app(
 ) -> FastAPI:
     """Create the Inofra Control Plane FastAPI application."""
     resolved_settings = settings or get_settings()
-    configure_logging()
+    configure_logging(
+        json_output=resolved_settings.LOG_FORMAT == "json",
+        level=logging.getLevelNamesMapping()[resolved_settings.LOG_LEVEL],
+    )
 
     owns_storage = storage is None
     owns_queue = queue is None
@@ -140,12 +211,34 @@ def create_app(
             "X-Tenant-Role",
             "X-Gateway-Timestamp",
             "X-Gateway-Signature",
+            REQUEST_ID_HEADER,
         ],
+        expose_headers=[REQUEST_ID_HEADER],
     )
+    # Added last => outermost, so CORS preflights and errors also carry a request id.
+    fastapi_app.add_middleware(RequestIdMiddleware)
 
     @fastapi_app.get("/health")
     async def health(app_settings: SettingsDep) -> dict[str, str]:
+        """Liveness: the process is up. Does NOT touch dependencies (never restart on DB blip)."""
         return {"status": "ok", "auth_mode": app_settings.AUTH_MODE}
+
+    @fastapi_app.get("/ready")
+    async def ready(request: Request) -> JSONResponse:
+        """Readiness: Postgres, Redis and Qdrant all answer within the timeout, else 503."""
+        services = get_services(request)
+        timeout = services.settings.READINESS_TIMEOUT_SEC
+        results = await asyncio.gather(
+            _check_dependency("postgres", services.storage.ping, timeout),
+            _check_dependency("redis", services.queue.ping, timeout),
+            _check_dependency("qdrant", services.vector_store.ping, timeout),
+        )
+        checks = {name: ("ok" if ok else "fail") for name, ok in results}
+        all_ok = all(ok for _, ok in results)
+        return JSONResponse(
+            status_code=200 if all_ok else 503,
+            content={"status": "ready" if all_ok else "not_ready", "checks": checks},
+        )
 
     @fastapi_app.get("/metrics", dependencies=[Depends(verify_metrics_bearer)])
     async def metrics() -> Response:
@@ -162,6 +255,7 @@ def create_app(
     fastapi_app.include_router(events.router)
     fastapi_app.include_router(ingest.router)
     fastapi_app.include_router(admin.router)
+    fastapi_app.include_router(tenants.router)
     fastapi_app.include_router(manager.router)
 
     return fastapi_app

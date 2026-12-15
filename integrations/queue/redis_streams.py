@@ -65,6 +65,7 @@ return {1, rpm - current}
 """
 
 _KW_INVALIDATIONS_CHANNEL = "inofra:kw_invalidations"
+_SSE_SLOTS_PREFIX = "inofra:sse_slots:"
 _SCRAPE_TRIGGERS_STREAM = "inofra:scrape_triggers"
 
 
@@ -102,6 +103,7 @@ class RedisStreamsQueueAdapter:
         self._ensured_groups: set[tuple[str, str]] = set()
         self._claim_script = self._redis.register_script(_CLAIM_SCRAPE_TRIGGER_LUA)
         self._incr_ttl_script = self._redis.register_script(_INCR_WITH_TTL_LUA)
+        self._slot_script = self._redis.register_script(_ACQUIRE_DOMAIN_SLOT_LUA)
 
     @property
     def redis(self) -> aioredis.Redis:
@@ -162,7 +164,18 @@ class RedisStreamsQueueAdapter:
         return messages
 
     async def ack(self, stream: str, group: str, message_id: str) -> None:
-        await self._redis.xack(stream, group, message_id)
+        """Acknowledge AND delete the entry.
+
+        Every work stream has exactly one consumer group, so once that group ACKs an entry
+        nothing will ever read it again. XACK alone leaves the payload in the stream forever:
+        Redis memory grows without bound (OOM under the 256 MB compose limit) and ``XLEN``
+        (used for backlog alerts and the queue monitor) counts already-processed work.
+        If a second consumer group is ever added to a stream, this must change.
+        """
+        async with self._redis.pipeline(transaction=True) as pipe:
+            pipe.xack(stream, group, message_id)
+            pipe.xdel(stream, message_id)
+            await pipe.execute()
 
     async def reclaim_stalled(
         self,
@@ -349,6 +362,31 @@ class RedisStreamsQueueAdapter:
     async def incr_with_ttl(self, key: str, *, ttl_sec: int) -> int:
         res = await self._incr_ttl_script(keys=[key], args=[ttl_sec])
         return int(res)
+
+    async def ping(self) -> None:
+        await self._redis.ping()
+
+    async def acquire_sse_slot(
+        self, tenant_id: UUID, connection_id: str, *, max_connections: int, ttl_sec: int
+    ) -> bool:
+        now_ms = int(datetime.now(UTC).timestamp() * 1000)
+        ttl = max(1, ttl_sec)
+        res = await self._slot_script(
+            keys=[f"{_SSE_SLOTS_PREFIX}{tenant_id}"],
+            args=[now_ms, max_connections, now_ms + ttl * 1000, connection_id, ttl * 2],
+        )
+        return int(res) == 1
+
+    async def refresh_sse_slot(self, tenant_id: UUID, connection_id: str, *, ttl_sec: int) -> None:
+        key = f"{_SSE_SLOTS_PREFIX}{tenant_id}"
+        ttl = max(1, ttl_sec)
+        expires_ms = int(datetime.now(UTC).timestamp() * 1000) + ttl * 1000
+        # XX: only refresh an existing slot; never silently re-acquire past the cap.
+        await self._redis.zadd(key, {connection_id: expires_ms}, xx=True)
+        await self._redis.expire(key, ttl * 2)
+
+    async def release_sse_slot(self, tenant_id: UUID, connection_id: str) -> None:
+        await self._redis.zrem(f"{_SSE_SLOTS_PREFIX}{tenant_id}", connection_id)
 
     async def incr_kw_version(self, scope_key: str) -> int:
         res = await self._redis.incr(f"inofra:kw_ver:{scope_key}")

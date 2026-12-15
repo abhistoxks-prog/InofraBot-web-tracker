@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime
 from typing import Annotated
 from uuid import uuid4
 
-from fastapi import APIRouter, Body, HTTPException, status
+from fastapi import APIRouter, Body, Header, HTTPException, status
 from pydantic import Field
 
 from api.auth import AdminDep, AuthDep
@@ -71,13 +72,36 @@ class UnifiedTrackResponse(InofraModel):
     activated_section_ids: list[str] = Field(default_factory=list)
 
 
+class UnifiedBatchTrackRequest(InofraModel):
+    items: list[UnifiedTrackRequest] = Field(min_length=1, max_length=25)
+
+
+class UnifiedBatchTrackError(InofraModel):
+    index: int
+    target: str
+    detail: str
+
+
+class UnifiedBatchTrackResponse(InofraModel):
+    results: list[UnifiedTrackResponse] = Field(default_factory=list)
+    errors: list[UnifiedBatchTrackError] = Field(default_factory=list)
+
+
 class RunAuditRequest(InofraModel):
     auto_heal: bool = True
 
 
-@router.post("/track", status_code=status.HTTP_201_CREATED, response_model=UnifiedTrackResponse)
-async def unified_track(
+_IDEMPOTENCY_CACHE_TTL_SEC = 86_400
+
+
+def _track_idempotency_cache_key(tenant_id: object, idempotency_key: str) -> str:
+    digest = hashlib.sha256(f"{tenant_id}:{idempotency_key.strip()}".encode()).hexdigest()
+    return f"inofra:track_idemp:{digest}"
+
+
+async def _execute_unified_track(
     body: UnifiedTrackRequest,
+    *,
     auth: AuthDep,
     storage: StorageDep,
     queue: QueueDep,
@@ -85,8 +109,6 @@ async def unified_track(
     embedder: EmbedderDep,
     section_router: SectionRouterDep,
 ) -> UnifiedTrackResponse:
-    """Single-call intelligent tracking intake: plan -> validate -> create -> subscribe."""
-    await enforce_rate_limit(queue, bucket="unified_track", tenant_id=auth.tenant_id, limit=30)
 
     try:
         plan = plan_tracking(
@@ -239,6 +261,89 @@ async def unified_track(
         domain=domain_out,
         activated_section_ids=activated_section_ids,
     )
+
+
+@router.post("/track", status_code=status.HTTP_201_CREATED, response_model=UnifiedTrackResponse)
+async def unified_track(
+    body: UnifiedTrackRequest,
+    auth: AuthDep,
+    storage: StorageDep,
+    queue: QueueDep,
+    vector_store: VectorStoreDep,
+    embedder: EmbedderDep,
+    section_router: SectionRouterDep,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> UnifiedTrackResponse:
+    """Single-call intelligent tracking intake with optional 24h Idempotency-Key deduplication."""
+    await enforce_rate_limit(queue, bucket="unified_track", tenant_id=auth.tenant_id, limit=30)
+
+    cache_key: str | None = None
+    if idempotency_key and idempotency_key.strip():
+        cache_key = _track_idempotency_cache_key(auth.tenant_id, idempotency_key)
+        cached_raw = await queue.cache_get(cache_key)
+        if cached_raw is not None:
+            try:
+                return UnifiedTrackResponse.model_validate_json(cached_raw)
+            except Exception:  # noqa: BLE001
+                pass
+
+    response = await _execute_unified_track(
+        body,
+        auth=auth,
+        storage=storage,
+        queue=queue,
+        vector_store=vector_store,
+        embedder=embedder,
+        section_router=section_router,
+    )
+    if cache_key is not None:
+        await queue.cache_set(
+            cache_key, response.model_dump_json(), ttl_sec=_IDEMPOTENCY_CACHE_TTL_SEC
+        )
+    return response
+
+
+@router.post(
+    "/track/batch",
+    status_code=status.HTTP_201_CREATED,
+    response_model=UnifiedBatchTrackResponse,
+)
+async def unified_track_batch(
+    body: UnifiedBatchTrackRequest,
+    auth: AuthDep,
+    storage: StorageDep,
+    queue: QueueDep,
+    vector_store: VectorStoreDep,
+    embedder: EmbedderDep,
+    section_router: SectionRouterDep,
+) -> UnifiedBatchTrackResponse:
+    """Register up to 25 targets in one call; isolates per-item validation/SSRF errors."""
+    await enforce_rate_limit(
+        queue, bucket="unified_track_batch", tenant_id=auth.tenant_id, limit=15
+    )
+    results: list[UnifiedTrackResponse] = []
+    errors: list[UnifiedBatchTrackError] = []
+    for idx, item in enumerate(body.items):
+        try:
+            res = await _execute_unified_track(
+                item,
+                auth=auth,
+                storage=storage,
+                queue=queue,
+                vector_store=vector_store,
+                embedder=embedder,
+                section_router=section_router,
+            )
+            results.append(res)
+        except HTTPException as exc:
+            errors.append(
+                UnifiedBatchTrackError(
+                    index=idx,
+                    target=item.target,
+                    detail=str(exc.detail),
+                )
+            )
+    return UnifiedBatchTrackResponse(results=results, errors=errors)
 
 
 @router.get("/manager/status", response_model=ManagerAuditSnapshot)

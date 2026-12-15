@@ -53,6 +53,7 @@ class WebhookDispatcher:
         base_backoff_sec: float = 0.5,
         max_backoff_sec: float = 30.0,
         circuit_failure_threshold: int = 5,
+        circuit_cooldown_sec: float = 300.0,
         timeout_sec: float = 10.0,
         max_total_elapsed_sec: float = 35.0,
         max_response_bytes: int = 65_536,
@@ -65,6 +66,7 @@ class WebhookDispatcher:
         self._base_backoff_sec = max(0.0, base_backoff_sec)
         self._max_backoff_sec = max(self._base_backoff_sec, max_backoff_sec)
         self._circuit_failure_threshold = max(1, circuit_failure_threshold)
+        self._circuit_cooldown_sec = max(0.0, float(circuit_cooldown_sec))
         self._timeout_sec = timeout_sec
         self._max_total_elapsed_sec = max(1.0, max_total_elapsed_sec)
         self._max_response_bytes = max_response_bytes
@@ -89,6 +91,23 @@ class WebhookDispatcher:
         except KeyError:
             logger.debug("webhook_circuit_skip_unpersisted", webhook_id=str(webhook_id))
 
+    def is_half_open_eligible(
+        self,
+        subscription: WebhookSubscription,
+        *,
+        now: datetime | None = None,
+    ) -> bool:
+        """Return True if a CIRCUIT_OPEN webhook has passed its cooldown and may probe once."""
+        if subscription.status != WebhookStatus.CIRCUIT_OPEN:
+            return False
+        if subscription.circuit_opened_at is None or self._circuit_cooldown_sec <= 0:
+            return False
+        ref_now = now or datetime.now(UTC)
+        opened = subscription.circuit_opened_at
+        if opened.tzinfo is None:
+            opened = opened.replace(tzinfo=UTC)
+        return (ref_now - opened).total_seconds() >= self._circuit_cooldown_sec
+
     async def dispatch(
         self,
         subscription: WebhookSubscription,
@@ -97,18 +116,27 @@ class WebhookDispatcher:
         event_type: str,
         payload: dict[str, Any],
     ) -> DeliveryResult:
+        half_open_probe = False
         if subscription.status != WebhookStatus.ACTIVE:
-            status_label = (
-                "circuit_open"
-                if subscription.status == WebhookStatus.CIRCUIT_OPEN
-                else "disabled"
-            )
-            WEBHOOK_DELIVERIES_TOTAL.labels(status=status_label).inc()
-            return DeliveryResult(
-                succeeded=False,
-                status_code=None,
-                error=f"webhook_{subscription.status.value.lower()}",
-            )
+            if self.is_half_open_eligible(subscription):
+                half_open_probe = True
+                logger.info(
+                    "webhook_circuit_half_open_probe",
+                    webhook_id=str(subscription.id),
+                    event_id=str(event_id),
+                )
+            else:
+                status_label = (
+                    "circuit_open"
+                    if subscription.status == WebhookStatus.CIRCUIT_OPEN
+                    else "disabled"
+                )
+                WEBHOOK_DELIVERIES_TOTAL.labels(status=status_label).inc()
+                return DeliveryResult(
+                    succeeded=False,
+                    status_code=None,
+                    error=f"webhook_{subscription.status.value.lower()}",
+                )
 
         try:
             plaintext_secret = self._storage.decrypt_secret(subscription.secret_encrypted)
@@ -132,7 +160,8 @@ class WebhookDispatcher:
         last_error = ""
         deadline = time.monotonic() + self._max_total_elapsed_sec
 
-        for attempt in range(self._max_retries + 1):
+        max_attempts = 1 if half_open_probe else (self._max_retries + 1)
+        for attempt in range(max_attempts):
             timestamp = str(int(time.time()))
             signature = compute_hmac_signature(plaintext_secret, timestamp, raw_body)
             headers = {
@@ -204,7 +233,7 @@ class WebhookDispatcher:
                     response.status_code >= 500 or response.status_code in _RETRYABLE_STATUS_CODES
                 )
 
-            if not retryable or attempt >= self._max_retries:
+            if not retryable or attempt >= (max_attempts - 1):
                 break
 
             remaining_budget = deadline - time.monotonic()

@@ -80,6 +80,15 @@ class TopicRow(Base):
         postgresql.ARRAY(Text), nullable=False, server_default=text("'{}'")
     )
     complex_rule: Mapped[str | None] = mapped_column(Text, nullable=True)
+    intent_hypothesis: Mapped[str | None] = mapped_column(Text, nullable=True)
+    positive_centroid: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    negative_centroid: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    positive_feedback_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
+    negative_feedback_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
     sensitivity: Mapped[str] = mapped_column(
         String(16), nullable=False, server_default="balanced"
     )
@@ -182,6 +191,14 @@ class SourceRow(Base):
     canonical_base_url: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
     domain: Mapped[str] = mapped_column(Text, nullable=False)
     surface_type: Mapped[str] = mapped_column(String(32), nullable=False, server_default="web")
+    site_dna: Mapped[str] = mapped_column(String(32), nullable=False, server_default="UNKNOWN")
+    bandit_alpha: Mapped[float] = mapped_column(Double, nullable=False, server_default="2.0")
+    bandit_beta: Mapped[float] = mapped_column(Double, nullable=False, server_default="2.0")
+    useful_events_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    noise_events_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    publish_hour_histogram: Mapped[dict[str, int]] = mapped_column(
+        postgresql.JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
     tracking_mode: Mapped[str] = mapped_column(
         String(32), nullable=False, server_default="FEED_DISCOVERY"
     )
@@ -576,6 +593,9 @@ class VerifiedMatchEventRow(Base):
 
 class AlertFeedbackRow(Base):
     __tablename__ = "alert_feedback"
+    __table_args__ = (
+        UniqueConstraint("event_id", "origin", name="uq_alert_feedback_event_origin"),
+    )
 
     id: Mapped[UUID] = mapped_column(postgresql.UUID(as_uuid=True), primary_key=True)
     event_id: Mapped[UUID] = mapped_column(
@@ -594,6 +614,10 @@ class AlertFeedbackRow(Base):
         nullable=False,
     )
     feedback_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    origin: Mapped[str] = mapped_column(
+        String(24), nullable=False, server_default="PIPELINE_AUTO"
+    )
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     added_negative_keyword: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")

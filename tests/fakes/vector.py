@@ -28,6 +28,9 @@ class FakeVectorStoreAdapter:
         self.topic_vectors: dict[UUID, tuple[list[float], dict[str, Any]]] = {}
         self.section_vectors: dict[UUID, tuple[UUID, list[float], dict[str, Any]]] = {}
 
+    async def ping(self) -> None:
+        return None
+
     async def ensure_collections(self, vector_dim: int = 384) -> None:
         self.vector_dim = vector_dim
 

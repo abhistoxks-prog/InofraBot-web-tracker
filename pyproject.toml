@@ -46,7 +46,7 @@ dev = [
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["core*", "integrations*", "workers*", "api*"]
+include = ["core*", "integrations*", "workers*", "api*", "sdk*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

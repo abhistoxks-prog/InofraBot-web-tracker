@@ -38,6 +38,7 @@ from core.models.domain import (
     WebSubPendingIntent,
 )
 from core.normalization.url import canonicalize_url, registrable_domain
+from core.ports.storage import LastAdminKeyError
 
 
 class FakeStorageAdapter:
@@ -64,9 +65,55 @@ class FakeStorageAdapter:
         self.feedbacks: dict[UUID, AlertFeedback] = {}
         self._cluster_locks: dict[UUID, asyncio.Lock] = {}
 
+    # Health
+    async def ping(self) -> None:
+        return None
+
     # Tenants & Auth
     async def get_api_key_by_hash(self, key_hash: str) -> ApiKey | None:
         return self.api_keys.get(key_hash)
+
+    async def list_tenants(self, *, limit: int = 500) -> list[Tenant]:
+        ordered = sorted(self.tenants.values(), key=lambda t: t.created_at, reverse=True)
+        return ordered[:limit]
+
+    async def create_api_key(
+        self, *, tenant_id: UUID, name: str, role: TenantRole, key_hash: str
+    ) -> ApiKey:
+        if tenant_id not in self.tenants:
+            raise KeyError(f"Unknown tenant {tenant_id}")
+        api_key = ApiKey(
+            id=uuid4(),
+            tenant_id=tenant_id,
+            name=name,
+            key_hash=key_hash,
+            role=role,
+            created_at=datetime.now(UTC),
+        )
+        self.api_keys[key_hash] = api_key
+        return api_key
+
+    async def list_api_keys(self, tenant_id: UUID) -> list[ApiKey]:
+        keys = [k for k in self.api_keys.values() if k.tenant_id == tenant_id]
+        return sorted(keys, key=lambda k: k.created_at, reverse=True)
+
+    async def revoke_api_key(self, key_id: UUID) -> ApiKey | None:
+        target = next((k for k in self.api_keys.values() if k.id == key_id), None)
+        if target is None:
+            return None
+        if target.revoked_at is not None:
+            return target
+        if target.role == TenantRole.ADMIN:
+            active_admins = [
+                k
+                for k in self.api_keys.values()
+                if k.role == TenantRole.ADMIN and k.revoked_at is None
+            ]
+            if len(active_admins) <= 1:
+                raise LastAdminKeyError("Cannot revoke the last active admin API key")
+        revoked = target.model_copy(update={"revoked_at": datetime.now(UTC)})
+        self.api_keys[revoked.key_hash] = revoked
+        return revoked
 
     async def get_tenant(self, tenant_id: UUID) -> Tenant | None:
         return self.tenants.get(tenant_id)
@@ -892,8 +939,17 @@ class FakeStorageAdapter:
         return self.events.get(event_id)
 
     async def record_alert_feedback(self, feedback: AlertFeedback) -> AlertFeedback:
+        saved, _ = await self.record_alert_feedback_idempotent(feedback)
+        return saved
+
+    async def record_alert_feedback_idempotent(
+        self, feedback: AlertFeedback
+    ) -> tuple[AlertFeedback, bool]:
+        for existing in self.feedbacks.values():
+            if existing.event_id == feedback.event_id and existing.origin == feedback.origin:
+                return existing, False
         self.feedbacks[feedback.id] = feedback
-        return feedback
+        return feedback, True
 
     # Secret Encryption
     def encrypt_secret(self, plaintext: str) -> str:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import socket
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
@@ -149,12 +149,26 @@ def _resolve_host_ips(
     return ips
 
 
+def _normalize_internal_hosts(allowed_internal_hosts: Collection[str] | None) -> frozenset[str]:
+    if not allowed_internal_hosts:
+        return frozenset()
+    return frozenset(
+        h.strip().lower().rstrip(".") for h in allowed_internal_hosts if h and h.strip()
+    )
+
+
 def validate_safe_url(
     url: str,
     allowed_schemes: Sequence[str] = ("http", "https"),
     resolver: ResolverFn | None = None,
+    allowed_internal_hosts: Collection[str] | None = None,
 ) -> SafeTarget:
-    """Validate URL scheme, hostname, and ALL resolved IPs against SSRF rules."""
+    """Validate URL scheme, hostname, and ALL resolved IPs against SSRF rules.
+
+    When ``allowed_internal_hosts`` is explicitly provided (opt-in, fail-closed by default),
+    hostnames matching that allowlist may resolve to private/loopback IPs while still
+    enforcing scheme, port, no-embedded-credentials, and IP-pinned connections.
+    """
     cleaned = url.strip()
     if not cleaned:
         raise SSRFError("URL must be non-empty")
@@ -185,7 +199,16 @@ def validate_safe_url(
         raise SSRFError(f"Port out of range in URL {url!r}: {port}")
 
     candidate_ips = _resolve_host_ips(host, port, resolver)
-    validated_ips = [validate_safe_ip(ip_str) for ip_str in candidate_ips]
+    internal_allowlist = _normalize_internal_hosts(allowed_internal_hosts)
+    if host in internal_allowlist:
+        validated_ips: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
+        for ip_str in candidate_ips:
+            try:
+                validated_ips.append(ipaddress.ip_address(ip_str.strip().split("%", 1)[0]))
+            except ValueError as exc:
+                raise SSRFError(f"Invalid IP literal {ip_str!r}") from exc
+    else:
+        validated_ips = [validate_safe_ip(ip_str) for ip_str in candidate_ips]
 
     # Prefer IPv4 when both A and AAAA records are present, preserving first safe IP.
     chosen_ip = next(
@@ -210,12 +233,22 @@ async def async_validate_safe_url(
     url: str,
     allowed_schemes: Sequence[str] = ("http", "https"),
     resolver: ResolverFn | None = None,
+    allowed_internal_hosts: Collection[str] | None = None,
 ) -> SafeTarget:
     """Async wrapper running system DNS resolution off the event loop."""
     if resolver is not None:
-        return validate_safe_url(url, allowed_schemes=allowed_schemes, resolver=resolver)
+        return validate_safe_url(
+            url,
+            allowed_schemes=allowed_schemes,
+            resolver=resolver,
+            allowed_internal_hosts=allowed_internal_hosts,
+        )
     return await asyncio.to_thread(
-        validate_safe_url, url, allowed_schemes=allowed_schemes, resolver=None
+        validate_safe_url,
+        url,
+        allowed_schemes=allowed_schemes,
+        resolver=None,
+        allowed_internal_hosts=allowed_internal_hosts,
     )
 
 

@@ -24,6 +24,10 @@ class DomainSectionVectorMatch(InofraModel):
 
 
 class VectorStorePort(Protocol):
+    async def ping(self) -> None:
+        """Raise if the vector store is unreachable (used by ``/ready``)."""
+        ...
+
     async def ensure_collections(self, vector_dim: int = 384) -> None: ...
 
     async def upsert_topic_vector(

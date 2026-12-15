@@ -56,6 +56,12 @@ class SourceRepoMixin:
                         canonical_base_url=source.canonical_base_url,
                         domain=source.domain,
                         surface_type=source.surface_type,
+                        site_dna=source.site_dna.value,
+                        bandit_alpha=source.bandit_alpha,
+                        bandit_beta=source.bandit_beta,
+                        useful_events_count=source.useful_events_count,
+                        noise_events_count=source.noise_events_count,
+                        publish_hour_histogram=dict(source.publish_hour_histogram),
                         tracking_mode=source.tracking_mode.value,
                         tracking_mode_hint=source.tracking_mode_hint.value,
                         active_method=source.active_method.value,
@@ -172,6 +178,12 @@ class SourceRepoMixin:
                 row.canonical_base_url = source.canonical_base_url
                 row.domain = source.domain
                 row.surface_type = source.surface_type
+                row.site_dna = source.site_dna.value
+                row.bandit_alpha = source.bandit_alpha
+                row.bandit_beta = source.bandit_beta
+                row.useful_events_count = source.useful_events_count
+                row.noise_events_count = source.noise_events_count
+                row.publish_hour_histogram = dict(source.publish_hour_histogram)
                 row.tracking_mode = source.tracking_mode.value
                 row.tracking_mode_hint = source.tracking_mode_hint.value
                 row.active_method = source.active_method.value

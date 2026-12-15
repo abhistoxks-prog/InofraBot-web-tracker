@@ -34,11 +34,20 @@ def _deduplicate_raw_items(raw_items: list[RawItem]) -> list[RawItem]:
     return unique
 
 
+DEFAULT_MAX_DATELESS_INITIAL_ITEMS = 10
+
+
 class PollerBaseliner:
     """Prevents Poll #1 historical alert floods while allowing immediate L1/recent delivery."""
 
-    def __init__(self, storage: StoragePort) -> None:
+    def __init__(
+        self,
+        storage: StoragePort,
+        *,
+        max_dateless_initial_items: int = DEFAULT_MAX_DATELESS_INITIAL_ITEMS,
+    ) -> None:
         self._storage = storage
+        self._max_dateless_initial_items = max(0, int(max_dateless_initial_items))
 
     def _to_sighting(self, source: Source, item: RawItem, now: datetime) -> RawSighting:
         return RawSighting(
@@ -102,13 +111,29 @@ class PollerBaseliner:
             await self._storage.mark_source_baselined(source.id, baselined_at=ref_now)
             if source.emit_recent_hours > 0:
                 cutoff = ref_now - timedelta(hours=source.emit_recent_hours)
-                return [
-                    self._to_sighting(source, item, ref_now).model_copy(
-                        update={"bypass_dedup": True}
-                    )
+                has_any_timestamp = any(
+                    (item.published_at is not None or item.lastmod_at is not None)
                     for item in unique_items
-                    if item.published_at is not None and _ensure_utc(item.published_at) >= cutoff
-                ]
+                )
+                if has_any_timestamp:
+                    return [
+                        self._to_sighting(source, item, ref_now).model_copy(
+                            update={"bypass_dedup": True}
+                        )
+                        for item in unique_items
+                        if (ts := (item.published_at or item.lastmod_at)) is not None
+                        and _ensure_utc(ts) >= cutoff
+                    ]
+                # HTML card/link-density pages (L6/L7) often omit per-card timestamps.
+                # Emit the top N items in page order so lookback_hours > 0 still surfaces
+                # current top posts instead of silently dropping everything on Poll #1.
+                if self._max_dateless_initial_items > 0:
+                    return [
+                        self._to_sighting(source, item, ref_now).model_copy(
+                            update={"bypass_dedup": True}
+                        )
+                        for item in unique_items[: self._max_dateless_initial_items]
+                    ]
             return []
 
         # Subsequent Polls / Pre-Baselined L1 Push Sources

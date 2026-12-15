@@ -16,6 +16,7 @@ from core.domain_mapping.frontier import (
     ChangeGraphFrontier,
     SitemapLastmodDiffTrigger,
 )
+from core.learning.bandit import compute_bandit_multiplier
 from core.models.domain import (
     CrawlFrontierPage,
     DetectionLayer,
@@ -360,6 +361,12 @@ class PollerWorker:
                     RAW_SIGHTINGS_STREAM, sighting.model_dump(mode="json")
                 )
 
+        bandit_mult = compute_bandit_multiplier(
+            current_source.bandit_alpha,
+            current_source.bandit_beta,
+            publish_hour_histogram=current_source.publish_hour_histogram,
+            now_utc_hour=now.hour,
+        )
         next_interval = compute_next_poll_interval(
             current_source.avg_update_cadence_sec,
             current_source.heat_score,
@@ -368,6 +375,7 @@ class PollerWorker:
             current_source.max_interval_sec,
             current_interval_sec=current_source.poll_interval_sec,
             consecutive_failures=0,
+            bandit_multiplier=bandit_mult,
             headers=resp_headers,
             now=now,
         )

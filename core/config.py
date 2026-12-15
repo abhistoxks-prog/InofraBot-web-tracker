@@ -45,9 +45,16 @@ class Settings(BaseSettings):
     METRICS_BEARER_TOKEN: str = ""
     CORS_ORIGINS: str = "http://localhost:5173"
 
+    # Observability
+    LOG_FORMAT: Literal["console", "json"] = "console"
+    LOG_LEVEL: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    READINESS_TIMEOUT_SEC: float = 2.0
+
     # ML / LLM Models & Thresholds
     EMBEDDING_MODEL_ID: str = "BAAI/bge-small-en-v1.5"
     RERANKER_MODEL_ID: str = "Xenova/ms-marco-MiniLM-L-6-v2"
+    NLI_MODEL_DIR: str = ""
+    NLI_ENABLED: bool = False
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL_ID: str = "gemini-2.5-flash"
 
@@ -70,6 +77,15 @@ class Settings(BaseSettings):
     SSE_MAX_CONNECTIONS_PER_TENANT: int = 10
     SSE_QUEUE_MAXSIZE: int = 256
     WORKER_HEARTBEAT_TTL_SEC: int = 45
+
+    # Webhook Resilience & Opt-In Internal Host Allowlist (fail-closed by default)
+    WEBHOOK_CIRCUIT_COOLDOWN_SEC: int = 300
+    WEBHOOK_ALLOWED_INTERNAL_HOSTS: str = ""
+
+    # Playwright L7 Guardrails (concurrency cap, asset blocking, memory recycling)
+    PLAYWRIGHT_MAX_CONCURRENT_PAGES: int = 4
+    PLAYWRIGHT_MAX_PAGES_BEFORE_RECYCLE: int = 100
+    PLAYWRIGHT_BLOCK_HEAVY_ASSETS: bool = True
 
     @field_validator("WEBHOOK_ENCRYPTION_KEYS")
     @classmethod
@@ -133,6 +149,14 @@ class Settings(BaseSettings):
     @property
     def cors_origins_list(self) -> list[str]:
         return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+
+    @property
+    def webhook_allowed_internal_hosts_set(self) -> frozenset[str]:
+        return frozenset(
+            host.strip().lower().rstrip(".")
+            for host in self.WEBHOOK_ALLOWED_INTERNAL_HOSTS.split(",")
+            if host.strip()
+        )
 
     @property
     def user_agent(self) -> str:

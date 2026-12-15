@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Sequence
 from contextlib import suppress
+from datetime import UTC, datetime
 from uuid import uuid4
 
 from pydantic import ValidationError
@@ -44,6 +45,7 @@ class DeliveryWorker:
         block_ms: int = 500,
         reaper_interval_sec: float = 15.0,
         max_concurrency: int = 8,
+        circuit_cooldown_sec: float = 300.0,
     ) -> None:
         self._queue = queue
         self._storage = storage
@@ -57,6 +59,21 @@ class DeliveryWorker:
         self._block_ms = block_ms
         self._reaper_interval_sec = reaper_interval_sec
         self._max_concurrency = max(1, max_concurrency)
+        self._circuit_cooldown_sec = max(0.0, float(circuit_cooldown_sec))
+
+    def _is_dispatchable(self, sub: WebhookSubscription, now: datetime) -> bool:
+        if sub.status == WebhookStatus.ACTIVE:
+            return True
+        if (
+            sub.status == WebhookStatus.CIRCUIT_OPEN
+            and sub.circuit_opened_at is not None
+            and self._circuit_cooldown_sec > 0
+        ):
+            opened = sub.circuit_opened_at
+            if opened.tzinfo is None:
+                opened = opened.replace(tzinfo=UTC)
+            return (now - opened).total_seconds() >= self._circuit_cooldown_sec
+        return False
 
     async def _dispatch_idempotent(
         self,
@@ -98,7 +115,8 @@ class DeliveryWorker:
         subscriptions = await self._storage.list_matching_webhooks(
             event.tenant_id, event.topic_id, event.event_type
         )
-        active_subs = [s for s in subscriptions if s.status == WebhookStatus.ACTIVE]
+        now = datetime.now(UTC)
+        active_subs = [s for s in subscriptions if self._is_dispatchable(s, now)]
         if not active_subs:
             await self._queue.ack(MATCH_EVENTS_STREAM, self._group, message.message_id)
             return

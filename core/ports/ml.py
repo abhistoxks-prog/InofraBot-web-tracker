@@ -38,3 +38,13 @@ class KeywordIndexPort(Protocol):
     ) -> None: ...
 
     async def match_scopes(self, scope_keys: list[str], text: str) -> list[KeywordMatch]: ...
+
+
+class NliVerdict(InofraModel):
+    entailment: float | None = None
+    contradiction: float | None = None
+    available: bool = True
+
+
+class NliIntentPort(Protocol):
+    async def verify_entailment(self, premise: str, hypothesis: str) -> NliVerdict: ...

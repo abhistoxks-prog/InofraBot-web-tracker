@@ -9,13 +9,15 @@ from fastapi import APIRouter, HTTPException, Response, status
 from pydantic import Field
 
 from api.auth import AuthDep
-from api.deps import QueueDep, StorageDep, enforce_rate_limit
+from api.deps import QueueDep, SettingsDep, StorageDep, enforce_rate_limit
 from core.models.domain import (
     InofraModel,
     StoryEventType,
     WebhookStatus,
     WebhookSubscription,
 )
+from integrations.delivery.webhook import WebhookDispatcher
+from integrations.http.client import SSRFHttpClient
 from integrations.http.ssrf import SSRFError, async_validate_safe_url
 
 router = APIRouter(prefix="/v1/webhooks", tags=["webhooks"])
@@ -56,6 +58,12 @@ class WebhookListResponse(InofraModel):
     items: list[WebhookPublicView]
 
 
+class WebhookTestResponse(InofraModel):
+    succeeded: bool
+    status_code: int | None = None
+    error: str = ""
+
+
 def _to_public_webhook(sub: WebhookSubscription) -> WebhookPublicView:
     return WebhookPublicView(
         id=sub.id,
@@ -76,6 +84,7 @@ async def create_webhook(
     auth: AuthDep,
     storage: StorageDep,
     queue: QueueDep,
+    settings: SettingsDep,
 ) -> WebhookResponse:
     await enforce_rate_limit(
         queue, bucket="webhooks_create", tenant_id=auth.tenant_id, limit=20, window_sec=60
@@ -93,7 +102,11 @@ async def create_webhook(
         )
 
     try:
-        await async_validate_safe_url(body.target_url.strip(), allowed_schemes=("http", "https"))
+        await async_validate_safe_url(
+            body.target_url.strip(),
+            allowed_schemes=("http", "https"),
+            allowed_internal_hosts=settings.webhook_allowed_internal_hosts_set or None,
+        )
     except SSRFError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -132,3 +145,82 @@ async def delete_webhook(
     if not deleted:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Webhook not found")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/{webhook_id}/reset", response_model=WebhookResponse)
+async def reset_webhook_circuit(
+    webhook_id: UUID,
+    auth: AuthDep,
+    storage: StorageDep,
+) -> WebhookResponse:
+    """Re-enable a CIRCUIT_OPEN or DISABLED webhook and reset failure counters."""
+    subs = await storage.list_webhooks(auth.tenant_id)
+    target = next((s for s in subs if s.id == webhook_id), None)
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Webhook not found")
+    await storage.update_webhook_circuit(
+        webhook_id,
+        status=WebhookStatus.ACTIVE,
+        consecutive_failures=0,
+        circuit_opened_at=None,
+    )
+    refreshed = next(
+        (s for s in await storage.list_webhooks(auth.tenant_id) if s.id == webhook_id),
+        target.model_copy(
+            update={
+                "status": WebhookStatus.ACTIVE,
+                "consecutive_failures": 0,
+                "circuit_opened_at": None,
+            }
+        ),
+    )
+    return WebhookResponse(webhook=_to_public_webhook(refreshed))
+
+
+@router.post("/{webhook_id}/test", response_model=WebhookTestResponse)
+async def test_webhook_delivery(
+    webhook_id: UUID,
+    auth: AuthDep,
+    storage: StorageDep,
+    queue: QueueDep,
+    settings: SettingsDep,
+) -> WebhookTestResponse:
+    """Send a signed TEST_PING event to verify connectivity and HMAC verification."""
+    await enforce_rate_limit(
+        queue, bucket="webhooks_test", tenant_id=auth.tenant_id, limit=10, window_sec=60
+    )
+    subs = await storage.list_webhooks(auth.tenant_id)
+    target = next((s for s in subs if s.id == webhook_id), None)
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Webhook not found")
+
+    event_id = uuid4()
+    payload = {
+        "id": str(event_id),
+        "event_type": "TEST_PING",
+        "tenant_id": str(auth.tenant_id),
+        "webhook_id": str(webhook_id),
+        "timestamp": datetime.now(UTC).isoformat(),
+    }
+    async with SSRFHttpClient(
+        user_agent=settings.user_agent,
+        max_redirects=0,
+        allowed_internal_hosts=settings.webhook_allowed_internal_hosts_set or None,
+    ) as http_client:
+        dispatcher = WebhookDispatcher(
+            http_client=http_client,
+            storage=storage,
+            max_retries=0,
+            timeout_sec=10.0,
+        )
+        result = await dispatcher.dispatch(
+            target.model_copy(update={"status": WebhookStatus.ACTIVE}),
+            event_id=event_id,
+            event_type="TEST_PING",
+            payload=payload,
+        )
+    return WebhookTestResponse(
+        succeeded=result.succeeded,
+        status_code=result.status_code,
+        error=result.error,
+    )

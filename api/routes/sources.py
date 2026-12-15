@@ -40,6 +40,12 @@ class SourcePublicView(InofraModel):
     canonical_base_url: str
     domain: str
     surface_type: str = "web"
+    site_dna: str = "UNKNOWN"
+    bandit_alpha: float = 2.0
+    bandit_beta: float = 2.0
+    useful_events_count: int = 0
+    noise_events_count: int = 0
+    publish_hour_histogram: dict[str, int] = Field(default_factory=dict)
     tracking_mode: TrackingMode = TrackingMode.FEED_DISCOVERY
     tracking_mode_hint: TrackingModeHint = TrackingModeHint.AUTO
     active_method: DetectionLayer = DetectionLayer.L6_HTML_DIFF
@@ -449,6 +455,44 @@ async def backfill_source(
         )
     )
     return SourceDetailResponse(source=_to_public_source(updated))
+
+
+class SourceIntelligenceView(InofraModel):
+    source_id: UUID
+    site_dna: str
+    bandit_alpha: float
+    bandit_beta: float
+    precision_estimate: float
+    useful_events_count: int
+    noise_events_count: int
+    publish_hour_histogram: dict[str, int]
+
+
+@router.get("/{source_id}/intelligence", response_model=SourceIntelligenceView)
+async def get_source_intelligence(
+    source_id: UUID,
+    auth: AuthDep,
+    storage: StorageDep,
+) -> SourceIntelligenceView:
+    """Inspect a source's learned Site DNA, Bayesian bandit precision, and peak publish hours."""
+    source = await storage.get_source(source_id)
+    if source is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found")
+    if auth.role != TenantRole.ADMIN:
+        visible = await storage.list_sources_for_tenant(auth.tenant_id, is_admin=False)
+        if not any(s.id == source_id for s in visible):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found")
+    denom = max(1e-6, source.bandit_alpha + source.bandit_beta)
+    return SourceIntelligenceView(
+        source_id=source.id,
+        site_dna=source.site_dna.value,
+        bandit_alpha=source.bandit_alpha,
+        bandit_beta=source.bandit_beta,
+        precision_estimate=round(source.bandit_alpha / denom, 4),
+        useful_events_count=source.useful_events_count,
+        noise_events_count=source.noise_events_count,
+        publish_hour_histogram=dict(source.publish_hour_histogram),
+    )
 
 
 @router.delete("/{source_id}", status_code=status.HTTP_204_NO_CONTENT)

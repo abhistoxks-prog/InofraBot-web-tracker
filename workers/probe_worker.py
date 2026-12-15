@@ -30,6 +30,7 @@ from core.ports.http import HttpClientPort
 from core.ports.queue import QueuePort, StreamMessage
 from core.ports.storage import StoragePort
 from core.probing.engine import CapabilityProbeEngine
+from core.probing.site_dna import classify_site_dna
 from core.scheduling.rhythm import compute_next_poll_interval
 from core.telemetry import get_logger
 
@@ -252,9 +253,14 @@ class ProbeWorker:
             next_poll_at = None
             consecutive_failures = source.consecutive_failures + 1
 
+        site_dna = classify_site_dna(
+            source.canonical_base_url,
+            active_method=selected_layer,
+        )
         updated = source.model_copy(
             update={
                 "active_method": selected_layer,
+                "site_dna": site_dna,
                 "tracking_mode": tracking_mode,
                 "method_config": method_config,
                 "discovered_methods_history": attempts_history,

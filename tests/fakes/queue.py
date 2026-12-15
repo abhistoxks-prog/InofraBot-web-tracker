@@ -75,6 +75,7 @@ class FakeQueueAdapter:
         self.scrape_dedup: dict[str, tuple[UUID, datetime]] = {}
         self.cache: dict[str, tuple[str, datetime | None]] = {}
         self.counters: dict[str, tuple[int, datetime | None]] = {}
+        self.sse_slots: dict[UUID, dict[str, datetime]] = {}
         self.kw_versions: dict[str, int] = defaultdict(int)
         self._kw_subscribers: list[asyncio.Queue[str]] = []
         self._sse_subscribers: dict[UUID, list[asyncio.Queue[MatchEventMessage]]] = defaultdict(
@@ -254,6 +255,33 @@ class FakeQueueAdapter:
         new_val = current[0] + 1
         self.counters[key] = (new_val, current[1])
         return new_val
+
+    async def ping(self) -> None:
+        return None
+
+    def _sse_slots_for(self, tenant_id: UUID) -> dict[str, datetime]:
+        slots = self.sse_slots.setdefault(tenant_id, {})
+        now = datetime.now(UTC)
+        for conn_id in [c for c, exp in slots.items() if exp <= now]:
+            slots.pop(conn_id, None)
+        return slots
+
+    async def acquire_sse_slot(
+        self, tenant_id: UUID, connection_id: str, *, max_connections: int, ttl_sec: int
+    ) -> bool:
+        slots = self._sse_slots_for(tenant_id)
+        if len(slots) >= max_connections:
+            return False
+        slots[connection_id] = datetime.now(UTC) + timedelta(seconds=max(1, ttl_sec))
+        return True
+
+    async def refresh_sse_slot(self, tenant_id: UUID, connection_id: str, *, ttl_sec: int) -> None:
+        slots = self._sse_slots_for(tenant_id)
+        if connection_id in slots:
+            slots[connection_id] = datetime.now(UTC) + timedelta(seconds=max(1, ttl_sec))
+
+    async def release_sse_slot(self, tenant_id: UUID, connection_id: str) -> None:
+        self._sse_slots_for(tenant_id).pop(connection_id, None)
 
     async def incr_kw_version(self, scope_key: str) -> int:
         self.kw_versions[scope_key] += 1

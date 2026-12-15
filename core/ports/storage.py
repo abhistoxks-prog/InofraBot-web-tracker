@@ -31,9 +31,30 @@ from core.models.domain import (
 )
 
 
+class LastAdminKeyError(Exception):
+    """Raised when revoking a key would leave the platform with zero active admin keys."""
+
+
 class StoragePort(Protocol):
+    # Health
+    async def ping(self) -> None:
+        """Raise if the backing database is unreachable (used by ``/ready``)."""
+        ...
+
     # Tenants & Auth
     async def get_api_key_by_hash(self, key_hash: str) -> ApiKey | None: ...
+
+    async def list_tenants(self, *, limit: int = 500) -> list[Tenant]: ...
+
+    async def create_api_key(
+        self, *, tenant_id: UUID, name: str, role: TenantRole, key_hash: str
+    ) -> ApiKey: ...
+
+    async def list_api_keys(self, tenant_id: UUID) -> list[ApiKey]: ...
+
+    async def revoke_api_key(self, key_id: UUID) -> ApiKey | None:
+        """Idempotently revoke a key; raise ``LastAdminKeyError`` if it is the last admin key."""
+        ...
 
     async def get_tenant(self, tenant_id: UUID) -> Tenant | None: ...
 
@@ -265,6 +286,10 @@ class StoragePort(Protocol):
     async def get_event(self, event_id: UUID) -> VerifiedMatchEvent | None: ...
 
     async def record_alert_feedback(self, feedback: AlertFeedback) -> AlertFeedback: ...
+
+    async def record_alert_feedback_idempotent(
+        self, feedback: AlertFeedback
+    ) -> tuple[AlertFeedback, bool]: ...
 
     # Secret Encryption Helpers (MultiFernet)
     def encrypt_secret(self, plaintext: str) -> str: ...

@@ -75,6 +75,11 @@ class TopicRepoMixin:
                 row.must_contain = list(topic.must_contain)
                 row.negative_keywords = list(topic.negative_keywords)
                 row.complex_rule = topic.complex_rule
+                row.intent_hypothesis = topic.intent_hypothesis
+                row.positive_centroid = topic.positive_centroid
+                row.negative_centroid = topic.negative_centroid
+                row.positive_feedback_count = topic.positive_feedback_count
+                row.negative_feedback_count = topic.negative_feedback_count
                 row.sensitivity = topic.sensitivity.value
                 row.status = topic.status.value
             return _row_to_topic(row)

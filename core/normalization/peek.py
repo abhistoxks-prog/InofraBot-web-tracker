@@ -10,7 +10,7 @@ from concurrent.futures import Executor
 
 import trafilatura
 
-from core.models.domain import InofraModel, PeekStatus, RobotsPolicy
+from core.models.domain import InofraModel, PeekStatus, RobotsPolicy, SiteDnaType
 from core.normalization.url import canonicalize_url
 from core.ports.http import HttpClientPort
 from core.ports.politeness import PolitenessLimiterPort
@@ -143,6 +143,37 @@ def is_cryptic_title(title: str, snippet: str = "") -> bool:
             return True
 
     return False
+
+
+_AUTO_PEEK_SITE_DNA = frozenset(
+    {
+        SiteDnaType.REGULATORY_FILING,
+        SiteDnaType.RESEARCH_PREPRINT,
+        SiteDnaType.OFFICIAL_CHANGELOG,
+    }
+)
+_OPAQUE_CODE_TITLE_RE = re.compile(
+    r"\b(?:form\s+\d+-[a-z0-9]+|cve-\d{4}-\d+|v?\d+\.\d+(?:\.\d+)?|item\s+\d+\.\d+)\b",
+    re.IGNORECASE,
+)
+
+
+def should_auto_peek(
+    title: str,
+    snippet: str,
+    *,
+    site_dna: SiteDnaType = SiteDnaType.UNKNOWN,
+    min_rich_snippet_chars: int = 240,
+) -> bool:
+    """Return True when an item needs body/abstract peeking across any professional vertical."""
+    if is_cryptic_title(title, snippet):
+        return True
+    cleaned_snippet = _WHITESPACE_RE.sub(" ", _HTML_TAG_RE.sub(" ", snippet or "")).strip()
+    if len(cleaned_snippet) >= min_rich_snippet_chars:
+        return False
+    if site_dna in _AUTO_PEEK_SITE_DNA:
+        return True
+    return _OPAQUE_CODE_TITLE_RE.search(title or "") is not None
 
 
 def peek_cache_key(canonical_url: str) -> str:

@@ -125,9 +125,27 @@ class RobotsPolicy(StrEnum):
     ADMIN_ALLOW_OVERRIDE = "ADMIN_ALLOW_OVERRIDE"
 
 
+class SiteDnaType(StrEnum):
+    REGULATORY_FILING = "REGULATORY_FILING"
+    RESEARCH_PREPRINT = "RESEARCH_PREPRINT"
+    OFFICIAL_CHANGELOG = "OFFICIAL_CHANGELOG"
+    NEWSROOM = "NEWSROOM"
+    AGGREGATOR = "AGGREGATOR"
+    BLOG = "BLOG"
+    UNKNOWN = "UNKNOWN"
+
+
 class AlertFeedbackType(StrEnum):
     FALSE_ALARM = "FALSE_ALARM"
     USEFUL = "USEFUL"
+    NOISE = "NOISE"
+    DUPLICATE = "DUPLICATE"
+    MISSED = "MISSED"
+
+
+class FeedbackOrigin(StrEnum):
+    PIPELINE_AUTO = "PIPELINE_AUTO"
+    USER_EXPLICIT = "USER_EXPLICIT"
 
 
 class SelfHealAction(StrEnum):
@@ -176,6 +194,11 @@ class Topic(InofraModel):
     must_contain: list[str] = Field(default_factory=list)
     negative_keywords: list[str] = Field(default_factory=list)
     complex_rule: str | None = None
+    intent_hypothesis: str | None = None
+    positive_centroid: bytes | None = None
+    negative_centroid: bytes | None = None
+    positive_feedback_count: int = 0
+    negative_feedback_count: int = 0
     sensitivity: TopicSensitivity = TopicSensitivity.BALANCED
     status: TopicStatus = TopicStatus.ACTIVE
     created_at: datetime
@@ -227,6 +250,12 @@ class Source(InofraModel):
     canonical_base_url: str
     domain: str
     surface_type: str = "web"
+    site_dna: SiteDnaType = SiteDnaType.UNKNOWN
+    bandit_alpha: float = 2.0
+    bandit_beta: float = 2.0
+    useful_events_count: int = 0
+    noise_events_count: int = 0
+    publish_hour_histogram: dict[str, int] = Field(default_factory=dict)
     tracking_mode: TrackingMode = TrackingMode.FEED_DISCOVERY
     tracking_mode_hint: TrackingModeHint = TrackingModeHint.AUTO
     active_method: DetectionLayer = DetectionLayer.L6_HTML_DIFF
@@ -427,5 +456,7 @@ class AlertFeedback(InofraModel):
     tenant_id: UUID
     topic_id: UUID
     feedback_type: AlertFeedbackType
+    origin: FeedbackOrigin = FeedbackOrigin.PIPELINE_AUTO
+    reason: str | None = None
     added_negative_keyword: str | None = None
     created_at: datetime

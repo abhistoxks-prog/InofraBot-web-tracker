@@ -11,17 +11,20 @@ from uuid import UUID
 from pydantic import Field, ValidationError
 
 from core.config import Settings, get_settings
+from core.learning.prototypes import compute_prototype_margin
+from core.matching.intent_gate import derive_intent_hypothesis, evaluate_intent_gate
 from core.models.domain import (
     InofraModel,
     PeekStatus,
+    SiteDnaType,
     Topic,
     TopicSensitivity,
     TopicStatus,
 )
 from core.models.events import RawSighting
-from core.normalization.peek import SmartPeekService, is_cryptic_title
+from core.normalization.peek import SmartPeekService, should_auto_peek
 from core.ports.llm import LLMVerifierPort
-from core.ports.ml import EmbeddingPort, KeywordIndexPort, RerankerPort
+from core.ports.ml import EmbeddingPort, KeywordIndexPort, NliIntentPort, RerankerPort
 from core.ports.queue import QueuePort
 from core.ports.storage import StoragePort
 from core.ports.vector import TopicVectorMatch, VectorStorePort
@@ -98,6 +101,7 @@ class SemanticRouter:
         reranker: RerankerPort,
         keyword_index: KeywordIndexPort,
         llm_verifier: LLMVerifierPort | None = None,
+        nli_gate: NliIntentPort | None = None,
         smart_peek: SmartPeekService | None = None,
         tier1_cosine_threshold: float | None = None,
         tier1_query_limit: int | None = None,
@@ -128,6 +132,7 @@ class SemanticRouter:
         self._reranker = reranker
         self._keyword_index = keyword_index
         self._llm_verifier = llm_verifier
+        self._nli_gate = nli_gate
         self._smart_peek = smart_peek
 
         self._tier1_cosine = (
@@ -275,13 +280,15 @@ class SemanticRouter:
 
     async def route_sighting(self, sighting: RawSighting) -> SemanticRouteResult:
         """Execute Smart Peek (if cryptic/borderline) and 3-tier semantic matching."""
-        # Stage 3: Pre-peek cryptic headlines once (FAILED_FALLBACK is non-looping)
-        if (
-            sighting.peek_status == PeekStatus.NOT_NEEDED
-            and sighting.peeked_text is None
-            and is_cryptic_title(sighting.title, sighting.snippet)
-        ):
-            sighting, _ = await self._maybe_peek(sighting)
+        # Stage 3: Pre-peek cryptic headlines OR opaque professional surfaces (Site DNA)
+        if sighting.peek_status == PeekStatus.NOT_NEEDED and sighting.peeked_text is None:
+            site_dna = SiteDnaType.UNKNOWN
+            if sighting.source_id is not None:
+                src = await self._storage.get_source(sighting.source_id)
+                if src is not None:
+                    site_dna = src.site_dna
+            if should_auto_peek(sighting.title, sighting.snippet, site_dna=site_dna):
+                sighting, _ = await self._maybe_peek(sighting)
 
         evaluated_text = compute_evaluated_text(sighting)
         embedding = await self._embedder.embed_query(evaluated_text)
@@ -419,22 +426,26 @@ class SemanticRouter:
 
                 t2_passed = False
                 t2_ambig = False
-                confidence = float(rerank_score)
+                proto_margin = compute_prototype_margin(
+                    embedding, topic.positive_centroid, topic.negative_centroid
+                )
+                adjusted_score = max(0.0, min(1.0, float(rerank_score) + proto_margin))
+                confidence = adjusted_score
 
-                if rerank_score >= pass_thresh:
+                if adjusted_score >= pass_thresh:
                     t2_passed = True
                 elif tier1_score >= semantic_fast_thresh and (
-                    rerank_score >= 0.05 or tier1_score >= 0.80
+                    adjusted_score >= 0.05 or tier1_score >= 0.80
                 ):
                     # High bi-encoder cosine catches strong semantic matches even when
                     # MS-MARCO cross-encoder falls in the ambiguous band (e.g. short titles).
                     t2_passed = True
-                    confidence = max(float(rerank_score), float(tier1_score))
-                elif rerank_score >= ambig_low:
+                    confidence = max(adjusted_score, float(tier1_score))
+                elif adjusted_score >= ambig_low:
                     t2_ambig = True
                 elif matched_kw and tier1_score >= 0.25:
                     t2_ambig = True
-                    confidence = max(float(rerank_score), float(tier1_score))
+                    confidence = max(adjusted_score, float(tier1_score))
 
                 matched = False
                 matched_tier = 2
@@ -484,9 +495,30 @@ class SemanticRouter:
                         MATCH_TIER_TOTAL.labels(tier="tier2", status="rejected").inc()
                 else:
                     if t2_passed:
-                        matched = True
-                        matched_tier = 2
-                        MATCH_TIER_TOTAL.labels(tier="tier2", status="matched").inc()
+                        if self._nli_gate is not None:
+                            hyp = derive_intent_hypothesis(topic.prompt, topic.intent_hypothesis)
+                            nli_verdict = await self._nli_gate.verify_entailment(
+                                evaluated_text, hyp
+                            )
+                            nli_ok, nli_score, nli_reason = evaluate_intent_gate(
+                                nli_verdict, sensitivity=topic.sensitivity
+                            )
+                            if nli_ok:
+                                matched = True
+                                matched_tier = 2
+                                if nli_score is not None:
+                                    confidence = round((confidence + nli_score) / 2.0, 4)
+                                reason = nli_reason
+                                MATCH_TIER_TOTAL.labels(tier="tier2", status="matched").inc()
+                            else:
+                                matched = False
+                                matched_tier = 2
+                                reason = nli_reason
+                                MATCH_TIER_TOTAL.labels(tier="tier2", status="rejected").inc()
+                        else:
+                            matched = True
+                            matched_tier = 2
+                            MATCH_TIER_TOTAL.labels(tier="tier2", status="matched").inc()
                     elif t2_ambig:
                         if self._llm_verifier is not None:
                             if topic.tenant_id not in tenant_quota_cache:

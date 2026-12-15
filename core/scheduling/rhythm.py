@@ -68,6 +68,7 @@ def compute_next_poll_interval(
     *,
     current_interval_sec: int | None = None,
     consecutive_failures: int = 0,
+    bandit_multiplier: float = 1.0,
     headers: Mapping[str, str] | None = None,
     now: datetime | None = None,
 ) -> int:
@@ -97,7 +98,10 @@ def compute_next_poll_interval(
     # Bounded exponential backoff on consecutive failures.
     failure_multiplier = 2.0 ** min(max(0, int(consecutive_failures)), 4)
 
-    candidate = int(round(base * heat_multiplier * cache_multiplier * failure_multiplier))
+    safe_bandit = max(0.5, min(2.0, float(bandit_multiplier)))
+    candidate = int(
+        round(base * heat_multiplier * cache_multiplier * failure_multiplier * safe_bandit)
+    )
     interval = max(min_bound, min(max_bound, candidate))
 
     cache_control = _lookup_header(headers, "cache-control")

@@ -46,6 +46,9 @@ class QdrantVectorAdapter:
         if self._owns_client:
             await self._client.close()
 
+    async def ping(self) -> None:
+        await self._client.get_collections()
+
     async def ensure_collections(self, vector_dim: int = 384) -> None:
         if not await self._client.collection_exists(TOPICS_COLLECTION):
             await self._client.create_collection(

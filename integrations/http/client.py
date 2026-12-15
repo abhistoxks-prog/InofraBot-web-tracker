@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ssl
-from collections.abc import AsyncIterator, Iterable, Sequence
+from collections.abc import AsyncIterator, Collection, Iterable, Sequence
 from contextvars import ContextVar
 from typing import Any, Literal
 from urllib.parse import urljoin
@@ -19,7 +19,7 @@ from integrations.http.ssrf import (
     validate_safe_ip,
 )
 
-_PINNED_TARGET: ContextVar[tuple[str, str] | None] = ContextVar(
+_PINNED_TARGET: ContextVar[tuple[str, str, bool] | None] = ContextVar(
     "inofra_pinned_target", default=None
 )
 _REDIRECT_STATUSES: frozenset[int] = frozenset({301, 302, 303, 307, 308})
@@ -45,12 +45,13 @@ class _PinnedNetworkBackend(httpcore.AsyncNetworkBackend):
     ) -> httpcore.AsyncNetworkStream:
         pinned = _PINNED_TARGET.get()
         if pinned is not None:
-            expected_host, resolved_ip = pinned
+            expected_host, resolved_ip, allow_internal = pinned
             if host.rstrip(".").lower() != expected_host.rstrip(".").lower():
                 raise httpcore.ConnectError(
                     f"Pinned host mismatch: got {host!r}, expected {expected_host!r}"
                 )
-            validate_safe_ip(resolved_ip)
+            if not allow_internal:
+                validate_safe_ip(resolved_ip)
             connect_host = resolved_ip
         else:
             validate_safe_ip(host)
@@ -111,6 +112,7 @@ class SSRFHttpClient:
         user_agent: str = "WebTracker/1.0 (+mailto:alerts@example.com)",
         max_redirects: int = 5,
         allowed_schemes: Sequence[str] = ("http", "https"),
+        allowed_internal_hosts: Collection[str] | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
         network_backend: httpcore.AsyncNetworkBackend | None = None,
         verify_tls: bool | ssl.SSLContext = True,
@@ -119,6 +121,9 @@ class SSRFHttpClient:
         self._user_agent = user_agent
         self._max_redirects = max_redirects
         self._allowed_schemes = tuple(allowed_schemes)
+        self._allowed_internal_hosts: frozenset[str] = frozenset(
+            h.strip().lower().rstrip(".") for h in (allowed_internal_hosts or ()) if h and h.strip()
+        )
 
         if transport is not None:
             self._transport = transport
@@ -189,7 +194,8 @@ class SSRFHttpClient:
         request.extensions["sni_hostname"] = target.host
         request.extensions["inofra_pinned_ip"] = target.resolved_ip
 
-        token = _PINNED_TARGET.set((target.host, target.resolved_ip))
+        allow_internal = target.host.rstrip(".").lower() in self._allowed_internal_hosts
+        token = _PINNED_TARGET.set((target.host, target.resolved_ip, allow_internal))
         try:
             return await self._client.send(request, stream=True)
         finally:
@@ -236,6 +242,7 @@ class SSRFHttpClient:
                 current_url,
                 allowed_schemes=self._allowed_schemes,
                 resolver=self._resolver,
+                allowed_internal_hosts=self._allowed_internal_hosts or None,
             )
             req_headers = self._prepare_headers(
                 target,
@@ -326,6 +333,7 @@ class SSRFHttpClient:
                 current_url,
                 allowed_schemes=self._allowed_schemes,
                 resolver=self._resolver,
+                allowed_internal_hosts=self._allowed_internal_hosts or None,
             )
             req_headers = self._prepare_headers(target, extra_headers=headers)
             response = await self._send_pinned(
