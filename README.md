@@ -2,25 +2,25 @@
 
 # Inofrabot Web-Tracker
 
-**Self-Learning, Event-Driven Web Monitoring, Smart Domain Mapping & Local Semantic Routing**
+**Track any website for updates in real time — without paying for expensive AI APIs.**
 
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-Control%20Plane-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-Backend-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![React 19](https://img.shields.io/badge/React-19%20%2B%20Radix%20UI-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev/)
-[![ONNX Local ML](https://img.shields.io/badge/ONNX-Local%20Self--Learning%20Brain-7C3AED?style=flat-square)](https://onnxruntime.ai/)
+[![Local AI](https://img.shields.io/badge/Local%20AI-Zero%20API%20Cost-7C3AED?style=flat-square)](https://onnxruntime.ai/)
 [![Docker Ready](https://img.shields.io/badge/Docker-Full%20Stack-2496ED?style=flat-square&logo=docker&logoColor=white)](./docker-compose.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg?style=flat-square)](./LICENSE)
 [![CI](https://github.com/abhistoxks-prog/InofraBot-web-tracker/actions/workflows/ci.yml/badge.svg)](https://github.com/abhistoxks-prog/InofraBot-web-tracker/actions/workflows/ci.yml)
 
-*Give it a topic prompt and any URL or domain. Its **Manager Agent** picks the cheapest detection layer (`L1–L7`), filters noise with a **local ONNX semantic brain**, learns from every outcome, and delivers matches via **live SSE** and **HMAC-signed webhooks** — with **zero external LLM API cost**.*
+*Tell Inofrabot what you want to follow and which websites to watch. It automatically finds the fastest way to check each site, filters out irrelevant noise using local AI on your own machine, and sends matching updates straight to your dashboard, app, or AI agent.*
 
-[Quick Start](#-quick-start) · [How It Works](#-how-it-works) · [Intelligence Engine](#-self-learning-intelligence-engine) · [Plug-In SDKs](#-plug-into-your-app) · [Configuration](#-configuration-reference)
+[Quick Start](#-quick-start) · [How It Works](#-how-it-works) · [Key Features](#-key-features) · [Connect Your App](#-connect-your-app-or-ai-agent) · [Configuration](#-configuration-reference)
 
 </div>
 
 ---
 
-## Control Plane Preview
+## Preview
 
 <p align="center">
   <img src="./docs/images/auto-track-dashboard.png" alt="Auto-Track Workspace" width="100%" />
@@ -45,15 +45,15 @@
 
 ---
 
-## Why Inofrabot Web-Tracker?
+## Why Use Inofrabot Web-Tracker?
 
-| Challenge in Traditional Trackers | How Inofrabot Solves It |
+| Common Problem | How Inofrabot Solves It |
 |---|---|
-| **Slow & Expensive Headless Browsers Everywhere** | **7-Layer Waterfall (`L1 → L7`):** Stops at the cheapest working layer (Webhooks/SSE → Public APIs → RSS/Atom → Gzip Sitemaps → Hidden JSON APIs → HTML Diff → Playwright). |
-| **Brittle CSS Selectors Break on Redesigns** | **Self-Healing Re-Probe:** Automatically detects broken extractors or 404s and re-probes for the next working layer without manual intervention. |
-| **LLM API Costs Explode at Scale** | **Local-First ONNX Brain:** Embeddings, cross-encoder reranking, optional NLI intent gating, and Rocchio online learning run locally on CPU (`<50ms`, `$0` API quota). |
-| **Keyword Filters Miss Opaque Headlines** | **Site DNA + Auto-Peek:** Automatically reads article/filing/paper bodies on thin-snippet sources (`Form 8-K`, `CVE-*`, `v2.4.0`, research preprints) even when keywords aren't in the title. |
-| **Static Pollers Waste Bandwidth on Dead Pages** | **Bayesian Bandit + Adaptive Rhythm:** Polls high-signal sources faster (especially at peak UTC hours) and cools down noisy or `304 Not Modified` sources automatically. |
+| **Browser scrapers are slow and heavy** | **Smart 7-Step Detection:** Always picks the lightest, fastest method first (live feeds, public APIs, RSS, sitemaps, or page data) and only opens a headless browser when a site truly requires JavaScript. |
+| **Scrapers break when a site updates its layout** | **Self-Healing Checks:** If a method stops working or returns errors, Inofrabot automatically re-checks the site and switches to another working method. |
+| **AI filtering costs add up fast** | **100% Local AI Matching:** Runs lightweight AI models locally on your CPU (`<50ms` per item, `$0` external API cost) to understand meaning, not just exact keywords. |
+| **Vague headlines get missed** | **Auto-Peek:** When a headline is short or unclear (like release numbers or filings), Inofrabot reads the full page body before deciding if it matches your topic. |
+| **Checking dead pages wastes bandwidth** | **Adaptive Scheduling:** Checks active websites more often during busy hours and slows down on quiet pages that rarely change. |
 
 ---
 
@@ -61,58 +61,56 @@
 
 ```mermaid
 flowchart TB
-    App["Your App / AI Agent / UI"] -->|"POST /v1/track (Idempotent)"| API["FastAPI Control Plane (/v1/*)"]
+    App["Web App / Your AI Agent"] -->|"Add Topic & Websites"| API["FastAPI Backend"]
 
-    API --> PG[("Postgres 16\nRegistry, Topics, Bandit Stats, Clusters")]
-    API --> Redis[("Redis 7 Streams\nJob Queues & Live SSE")]
-    API --> Qdrant[("Qdrant Vector DB\nTopic & Section Vectors")]
+    API --> PG[("Postgres 16\nTopics, Websites, Matches")]
+    API --> Redis[("Redis 7\nLive Stream & Job Queues")]
+    API --> Qdrant[("Qdrant\nTopic Search Index")]
 
-    Redis --> Probe["Probe Worker\n(Site DNA + 7-Layer Waterfall)"]
-    Redis --> Poller["Poller Worker\n(Bandit Adaptive Rhythm)"]
-    Redis --> Matcher["Matcher Worker\n(ONNX + NLI + Rocchio + Cluster)"]
-    Redis --> Delivery["Delivery Worker\n(HMAC Webhooks + Half-Open Circuit)"]
-    Redis --> Manager["Manager Worker\n(30s Audit + Daily Digest)"]
+    Redis --> Probe["Site Checker\n(Finds best way to watch)"]
+    Redis --> Poller["Fetcher\n(Checks for new posts)"]
+    Redis --> Matcher["AI Matcher\n(Filters & groups stories)"]
+    Redis --> Delivery["Notifier\n(Webhooks & Live Updates)"]
+    Redis --> Manager["Health Monitor\n(Checks system status)"]
 
-    Delivery -->|"HMAC-SHA256 POST"| Webhook["Your Backend"]
-    Webhook -.->|"POST /v1/events/{id}/feedback"| Matcher
+    Delivery -->|"Real-time Notification"| Webhook["Your App / Webhook"]
+    Webhook -.->|"Useful / Not relevant"| Matcher
 ```
 
 **In 4 simple steps:**
-1. **Intake (`POST /v1/track`):** Pass a prompt and any URL or bare domain. The planner picks `DIRECT_URL` (for feeds/aggregators/sections) or `DOMAIN_MAP` (discovers site sections once and activates only topic-relevant ones).
-2. **Probe & Profile:** The probe engine locks onto the cheapest working layer (`L1–L7`) and classifies the source's **Site DNA** (`REGULATORY_FILING`, `OFFICIAL_CHANGELOG`, `RESEARCH_PREPRINT`, `NEWSROOM`, `AGGREGATOR`, `BLOG`).
-3. **Adaptive Poll & Semantic Match:** The poller fetches updates, auto-peeks opaque titles, and routes items through **Tier 1 (BGE + Aho-Corasick)** → **Tier 2 (MiniLM + Rocchio Prototypes)** → **Tier 2.5 (Optional Local NLI Gate)** → **StoryCluster** deduplication.
-4. **Deliver & Learn:** Matches stream over **SSE** and **HMAC-signed webhooks** (with half-open auto-recovery). Feedback (`USEFUL`/`NOISE`) sharpens topic centroids and source bandit polling in real time.
+1. **Add a topic and websites:** Describe what you want to follow (for example, *"New AI model releases"*) and add one or more website URLs or domains.
+2. **Automatic site setup:** Inofrabot checks each website and picks the fastest, most reliable way to watch it for new posts.
+3. **Smart filtering:** As new pages are published, local AI models filter out unrelated noise, group duplicate stories together, and learn from your `Useful` / `Not relevant` feedback.
+4. **Instant delivery:** Matching pages appear immediately in your **Updates** feed and can also be sent to your app or AI agent via live stream or webhooks.
 
 ---
 
-## Core Capabilities
+## Key Features
 
-### 1. 7-Layer Capability Waterfall (`L1 → L7`)
-| Layer | Method | Best For |
-|---|---|---|
-| **L1** | Push Webhook / WebSub / Live SSE-WS | Real-time push feeds & streaming APIs |
-| **L2** | Curated Public APIs | Hacker News, GitHub Releases, Reddit, ArXiv, SEC EDGAR |
-| **L3** | RSS / Atom / JSON Feeds | Blogs, newsrooms, changelogs |
-| **L4** | Streaming Gzip / XML Sitemaps | Large sites with `lastmod` timestamps |
-| **L5** | Replay-Verified Read-Only XHR / GraphQL | Modern SPAs backed by hidden JSON APIs |
-| **L6** | HTML JSON-LD / `PAGE_DIFF` | Static pages & structured metadata |
-| **L7** | Headless Playwright Chromium | JS-rendered pages (concurrency-capped, heavy assets blocked, auto-recycled) |
+### 1. Finds the Best Way to Watch Any Site
+Instead of forcing every website through a slow browser, Inofrabot tries faster methods first:
+1. **Live Push & Streams** (Webhooks, WebSub, WebSockets)
+2. **Public APIs** (Hacker News, GitHub Releases, Reddit, ArXiv, SEC)
+3. **RSS / Atom / JSON Feeds** (blogs, newsrooms, changelogs)
+4. **XML Sitemaps** (large sites with update timestamps)
+5. **Site Data Endpoints** (JSON/GraphQL APIs used by modern web apps)
+6. **Page Change Detection** (HTML & structured metadata)
+7. **Headless Browser (Playwright)** (for JavaScript-heavy sites)
 
-### 2. Self-Learning Intelligence Engine
-- **Universal Site DNA & Auto-Peek:** Automatically fetches and extracts full article/abstract text (`trafilatura`, Redis-cached) for opaque professional headlines across finance, legal, security, engineering, and research.
-- **Rocchio Online Topic Prototypes (`core/learning/prototypes.py`):** Updates 384-dim `float32` positive/negative topic centroids on every feedback event in `<1ms` on CPU, applying a bounded `±0.12` score margin so topics get sharper without drifting off-intent.
-- **Optional Local ONNX NLI Intent Gate (`core/matching/intent_gate.py`):** Zero-API-cost entailment check (`NLI_ENABLED=true`, quantized `nli-deberta-v3-xsmall`) to filter commentary/rumors on narrow event intents. Fails open cleanly when weights are absent.
-- **Bayesian Bandit Polling (`core/learning/bandit.py`):** Tracks `Beta(alpha, beta)` precision and UTC publish-hour histograms per source — speeding up high-signal sources and cooling noisy ones without ever starving quiet official newsrooms.
+### 2. Learns From Your Feedback
+- Clicking **Useful** or **Not relevant** on an update teaches the matcher what you actually care about—making future alerts more accurate without manual rule tuning.
+- Active websites are checked more frequently, while quiet sites are checked gently so you don't get rate-limited.
 
-### 3. Production Security & Reliability
-- **IP-Pinned SSRF Guard:** Blocks private/loopback/CGNAT/metadata IPs and DNS rebinding across HTTP, Playwright, and WebSockets, with an explicit fail-closed opt-in allowlist (`WEBHOOK_ALLOWED_INTERNAL_HOSTS`) for internal webhook targets.
-- **Half-Open Webhook Circuit Breaker:** Automatically probes `CIRCUIT_OPEN` webhooks after `WEBHOOK_CIRCUIT_COOLDOWN_SEC` (default `300s`), plus manual `POST /v1/webhooks/{id}/reset` and `/test` endpoints.
-- **Multi-Replica Safe & Non-Destructive:** Postgres `FOR UPDATE SKIP LOCKED` polling leases, `MultiFernet` secret rotation, per-tenant rate limits, and a Manager Agent that never deletes DB data or purges queues automatically.
+### 3. Built-In Safety & Reliability
+- **SSRF Protection:** Blocks unsafe internal or private network URLs across HTTP, browser, and WebSocket checks.
+- **Automatic Webhook Recovery:** Pauses failing webhook endpoints and automatically tests them again after a cooldown period.
+- **Multi-Worker Safe:** Designed so multiple background workers never double-check the same website at the same time.
+
 ---
 
 ## Quick Start
 
-### Option A — Full Stack in 1 Command (Docker — Recommended)
+### Option A — Full Stack with Docker (Recommended)
 Requires **Python 3.11+** and **Docker**:
 
 ```bash
@@ -121,65 +119,57 @@ cd InofraBot-web-tracker
 python scripts/setup.py --docker
 ```
 
-This generates `.env` with fresh random encryption/admin keys (printed once), builds the images, and starts Postgres, Redis, Qdrant, the API, workers, and UI. Open **`http://localhost:8080`** and connect with the printed **Admin API Key**.
+This creates your `.env` file with fresh security keys, builds the containers, and starts the database, backend, workers, and UI.
 
-### Option B — Laptop / No-Docker (Single-Process Plug-In Mode)
-Already have Postgres, Redis, and Qdrant (local or cloud)? Run the entire backend in just **2 processes** sharing DB, Redis, ONNX, and Playwright pools:
+### Option B — Run Without Docker
+If you already have Postgres, Redis, and Qdrant running (local or cloud):
 
 ```bash
-cp .env.example .env          # Fill DATABASE_URL, REDIS_URL, QDRANT_URL, WEBHOOK_ENCRYPTION_KEYS
+cp .env.example .env          # Add your DATABASE_URL, REDIS_URL, QDRANT_URL, WEBHOOK_ENCRYPTION_KEYS
 uv sync && uv run alembic upgrade head
 uv run uvicorn api.main:create_app --factory --host 0.0.0.0 --port 8000
 uv run python -m workers.runner all
 ```
 
-### Option C — Local Dev Mode (Hot-Reload UI)
+### Option C — Local Development (Hot-Reload UI)
 ```powershell
-python scripts/setup.py          # Generates .env + installs Python, Playwright & Web deps
-.\start-backend.ps1 -WithWeb     # Starts infra, migrations, API, workers & Vite UI (:5173)
+python scripts/setup.py          # Creates .env and installs Python, Playwright & Web dependencies
+.\start-backend.ps1 -WithWeb     # Starts database, API, workers & UI at http://localhost:5173
 ```
 
 ---
 
-## Plug Into Your App
+## Connect Your App or AI Agent
 
-Drop-in clients are ready in [`sdk/`](./sdk/README.md):
-- **TypeScript (Zero Dependencies):** [`sdk/ts/inofra-tracker-client.ts`](./sdk/ts/inofra-tracker-client.ts) — native Node `fetch` + `node:crypto` HMAC verifier.
-- **Python (Async):** [`sdk/python/client.py`](./sdk/python/client.py) — async `httpx` client + HMAC verifier.
+Ready-to-use SDKs are available in [`sdk/`](./sdk/README.md):
+- **TypeScript / Node.js:** [`sdk/ts/inofra-tracker-client.ts`](./sdk/ts/inofra-tracker-client.ts)
+- **Python (Async):** [`sdk/python/client.py`](./sdk/python/client.py)
 
 <details>
-<summary><strong>API &amp; SDK Examples</strong> — Track, Batch Track, Feedback Loop, SSE &amp; Webhooks</summary>
+<summary><strong>API &amp; Webhook Examples</strong> — Track Websites, Send Feedback &amp; Verify Webhooks</summary>
 
-#### 1. Start Tracking (Idempotent + Batch)
+#### 1. Start Tracking via API
 ```bash
 curl -X POST http://localhost:8000/v1/track \
   -H "Authorization: Bearer YOUR_API_KEY" \
-  -H "Idempotency-Key: stream:ai-launches:hn" \
   -H "Content-Type: application/json" \
   -d '{
-    "prompt": "Track new AI model releases and safety evaluations",
+    "prompt": "Track new AI model releases",
     "target": "https://news.ycombinator.com/",
-    "lookback_hours": 24,
-    "mode": "AUTO"
+    "lookback_hours": 24
   }'
 ```
-Use `POST /v1/track/batch` to register up to 25 targets in one request with per-item error isolation.
 
-#### 2. Report Feedback for Autonomous Learning
+#### 2. Send Feedback
 ```bash
 curl -X POST http://localhost:8000/v1/events/<event_id>/feedback \
   -H "Authorization: Bearer YOUR_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"feedback_type": "USEFUL", "origin": "PIPELINE_AUTO", "reason": "published"}'
+  -d '{"feedback_type": "USEFUL"}'
 ```
-Inspect learned source metrics anytime via `GET /v1/sources/<source_id>/intelligence`.
 
-#### 3. Stream Matches in Real Time (SSE)
-1. Request a single-use ticket: `POST /v1/events/ticket` (Bearer auth).
-2. Subscribe: `new EventSource("/v1/events/stream?ticket=<ticket>")` and listen for `event: match`.
-
-#### 4. Verify Outbound Webhooks
-Every webhook POST includes `X-Inofra-Timestamp` and `X-Inofra-Signature` (`sha256=<hex>` over `"{timestamp}.{raw_body}"`):
+#### 3. Verify Webhook Signatures
+Every webhook request includes `X-Inofra-Timestamp` and `X-Inofra-Signature` (`sha256=<hex>`):
 ```python
 import hashlib, hmac
 
@@ -195,34 +185,31 @@ def verify_webhook(secret: str, timestamp: str, raw_body: bytes, signature_heade
 
 ## Configuration Reference
 
-| Variable | Required | Default | Description |
+| Variable | Required | Default | What It Does |
 |---|---|---|---|
-| `DATABASE_URL` | Yes | `postgresql+asyncpg://...` | Async Postgres 16 connection string |
-| `REDIS_URL` | Yes | `redis://localhost:6379/0` | Redis 7 Streams & cache URL |
-| `QDRANT_URL` | Yes | `http://localhost:6333` | Qdrant vector DB endpoint |
-| `WEBHOOK_ENCRYPTION_KEYS` | Yes | — | Comma-separated Fernet keys (`MultiFernet` rotation) |
-| `BOOTSTRAP_ADMIN_API_KEY` | Recommended | — | Initial admin Bearer key created on startup |
-| `AUTH_MODE` | No | `standalone` | `standalone` (Bearer keys) or `gateway` (HMAC headers) |
-| `NLI_ENABLED` / `NLI_MODEL_DIR` | Optional | `false` / `""` | Local ONNX NLI intent gate (fails open if unset) |
-| `GEMINI_API_KEY` | Optional | `""` | Optional Tier-3 LLM verifier for `complex_rule` topics |
-| `WEBHOOK_CIRCUIT_COOLDOWN_SEC` | No | `300` | Half-open auto-recovery cooldown for `CIRCUIT_OPEN` webhooks |
-| `WEBHOOK_ALLOWED_INTERNAL_HOSTS` | No | `""` | Opt-in allowlist (e.g. `localhost,backend`) for internal webhooks |
-| `PLAYWRIGHT_MAX_CONCURRENT_PAGES` | No | `4` | Max concurrent L7 Chromium renders |
-| `CORS_ORIGINS` | No | `http://localhost:5173` | Comma-separated allowed frontend origins |
+| `DATABASE_URL` | Yes | `postgresql+asyncpg://...` | Postgres 16 connection string |
+| `REDIS_URL` | Yes | `redis://localhost:6379/0` | Redis URL for job queues and live updates |
+| `QDRANT_URL` | Yes | `http://localhost:6333` | Qdrant vector database URL |
+| `WEBHOOK_ENCRYPTION_KEYS` | Yes | — | Encryption key(s) for stored webhook secrets |
+| `BOOTSTRAP_ADMIN_API_KEY` | Recommended | — | Default API key created on startup |
+| `AUTH_MODE` | No | `standalone` | `standalone` (API keys) or `gateway` (proxy headers) |
+| `GEMINI_API_KEY` | Optional | `""` | Optional Gemini key for complex rule checks |
+| `PLAYWRIGHT_MAX_CONCURRENT_PAGES` | No | `4` | Max browser tabs open at once |
+| `CORS_ORIGINS` | No | `http://localhost:5173` | Allowed frontend URLs |
 
 ---
 
 ## Project Structure & Testing
 
 ```text
-core/             Domain models, Site DNA, Rocchio/Bandit learning, semantic router, Manager Agent, ports
-integrations/     Postgres repos, Redis Streams, Qdrant, ONNX ML (embed/rerank/NLI), Playwright, SSRF HTTP, L1-L7
-workers/          6 worker loops (probe, poller, matcher, stream, delivery, manager) + single-process `all` runner
-api/              FastAPI Control Plane (/v1/track, /v1/events/*/feedback, /v1/sources/*/intelligence, /v1/webhooks/*)
-sdk/              Zero-dependency TypeScript & async Python plug-in SDKs with HMAC verification
-web/              React 19 + Vite + Radix UI + TanStack Query control plane UI
-alembic/          Postgres 16 database migrations
-tests/            Unit, API, worker, and integration test suites (pytest + vitest)
+core/             Core tracking logic, topic matching, and health checks
+integrations/     Database, Redis, Qdrant, local AI models, browser & feed fetchers
+workers/          Background workers that check sites, match updates, and send alerts
+api/              FastAPI backend endpoints
+sdk/              TypeScript & Python client SDKs
+web/              React 19 web app UI
+alembic/          Database schema migrations
+tests/            Automated backend & frontend tests
 ```
 
 ```powershell
