@@ -1,6 +1,6 @@
 """Add v3 SiteDNA, source bandit stats, topic prototypes, and idempotent feedback origin.
 
-Revision ID: 0004_v3_intelligence_and_feedback
+Revision ID: 0004_v3_intelligence_feedback
 Revises: 0003_source_leased_until
 Create Date: 2026-12-15
 """
@@ -12,7 +12,7 @@ from sqlalchemy.dialects import postgresql
 
 from alembic import op
 
-revision = "0004_v3_intelligence_and_feedback"
+revision = "0004_v3_intelligence_feedback"
 down_revision = "0003_source_leased_until"
 branch_labels = None
 depends_on = None
