@@ -372,7 +372,7 @@ export function DomainMapAndProbeInspector({
             value={rootDomainInput}
             onChange={(e) => setRootDomainInput(e.target.value)}
             placeholder="Enter bare root domain (e.g. tsmc.com, openai.com)"
-            className="min-w-[260px] flex-1 px-4 py-3 text-sm"
+            className="min-w-0 flex-1 basis-60 px-4 py-3 text-sm"
           />
           <label className="flex items-center gap-2 rounded-2xl border border-zinc-200 bg-zinc-50 px-3.5 py-2 text-xs text-zinc-600">
             <Clock className="h-3.5 w-3.5 text-zinc-500" />
@@ -412,7 +412,7 @@ export function DomainMapAndProbeInspector({
 
         {/* Domain Selector + Active Domain Overview */}
         <div className="mt-6 grid gap-6 lg:grid-cols-12">
-          <div className="space-y-3 lg:col-span-4">
+          <div className="min-w-0 space-y-3 lg:col-span-4">
             <div className="text-xs font-medium uppercase tracking-wider text-zinc-500">
               Mapped Domains ({domains.length})
             </div>
@@ -464,7 +464,7 @@ export function DomainMapAndProbeInspector({
             </div>
           </div>
 
-          <div className="space-y-5 lg:col-span-8">
+          <div className="min-w-0 space-y-5 lg:col-span-8">
             {domainMapData ? (
               <>
                 {/* Domain Summary & Admin Scope Controls */}

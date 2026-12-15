@@ -1,21 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  Activity,
-  Eye,
-  EyeOff,
-  Globe,
-  KeyRound,
-  Radar,
-  Radio,
-  Sparkles,
-  Tag,
-} from "lucide-react";
+import { Globe, Newspaper, Radar, Radio, Sparkles } from "lucide-react";
 import { AutoTrackHome } from "./components/AutoTrackHome";
+import { ConnectAgentDialog } from "./components/ConnectAgentDialog";
 import { DomainMapAndProbeInspector } from "./components/DomainMapAndProbeInspector";
-import { QueueMonitorDialog } from "./components/QueueMonitorDialog";
-import { RadarFeed } from "./components/RadarFeed";
 import { SourceHealthConsole } from "./components/SourceHealthConsole";
-import { TopicsManager } from "./components/TopicsManager";
+import { UpdatesFeed } from "./components/UpdatesFeed";
 import {
   clearStoredApiKey,
   connectMatchStream,
@@ -27,25 +16,13 @@ import {
   type VerifiedMatchEvent,
 } from "./lib/api";
 
-type TabId = "home" | "radar" | "topics" | "domains" | "health";
-
-const TABS: {
-  id: TabId;
-  label: string;
-  icon: typeof Radar;
-}[] = [
-  { id: "home", label: "Auto-Track", icon: Sparkles },
-  { id: "radar", label: "Radar Feed", icon: Radar },
-  { id: "topics", label: "Topics & Packs", icon: Tag },
-  { id: "domains", label: "Domain Map", icon: Globe },
-  { id: "health", label: "Health & DLQ", icon: Activity },
-];
+type TabId = "home" | "updates" | "system";
+type SystemSubTab = "websites" | "domains";
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>("home");
+  const [systemSubTab, setSystemSubTab] = useState<SystemSubTab>("websites");
   const [apiKey, setApiKey] = useState<string>(() => getStoredApiKey());
-  const [apiKeyDraft, setApiKeyDraft] = useState<string>(() => getStoredApiKey());
-  const [showKey, setShowKey] = useState(false);
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthOffline, setHealthOffline] = useState(false);
@@ -81,15 +58,11 @@ export default function App() {
     };
   }, []);
 
-  // Manage single-use ticket SSE subscription whenever apiKey or reconnect changes
+  // Manage live SSE subscription (works automatically via dev proxy or optional custom key)
   useEffect(() => {
     if (streamRef.current) {
       streamRef.current.close();
       streamRef.current = null;
-    }
-
-    if (!apiKey) {
-      return;
     }
 
     const handle = connectMatchStream({
@@ -112,22 +85,18 @@ export default function App() {
     };
   }, [apiKey, sseGeneration]);
 
-  const handleSaveApiKey = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = apiKeyDraft.trim();
-    setStoredApiKey(trimmed);
-    setApiKey(trimmed);
+  const handleSaveApiKey = (nextKey: string) => {
+    setStoredApiKey(nextKey);
+    setApiKey(nextKey);
     setLiveEvents([]);
     setSseGeneration((g) => g + 1);
   };
 
   const handleClearApiKey = () => {
     clearStoredApiKey();
-    setApiKeyDraft("");
     setApiKey("");
     setLiveEvents([]);
-    setSseState("DISCONNECTED");
-    setSseError(null);
+    setSseGeneration((g) => g + 1);
   };
 
   const handleReconnectSse = useCallback(() => {
@@ -136,11 +105,11 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-zinc-900">
-      {/* Clean Minimal White Header */}
+      {/* Clean Minimal Web-App Header */}
       <header className="sticky top-0 z-20 border-b border-zinc-200/80 bg-white/90 backdrop-blur-xl">
         <div className="mx-auto max-w-7xl px-4 py-3.5 sm:px-6">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            {/* Brand + Minimal Status Pills */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            {/* Brand + Status */}
             <div className="flex items-center gap-3">
               <div className="flex h-9 w-9 items-center justify-center rounded-2xl border border-zinc-200 bg-zinc-900 text-white shadow-xs">
                 <Radar className="h-4 w-4" />
@@ -170,8 +139,8 @@ export default function App() {
                   {healthOffline
                     ? "Offline"
                     : health
-                      ? "API Ready"
-                      : "Checking..."}
+                      ? "Connected"
+                      : "Connecting..."}
                 </span>
 
                 <span
@@ -184,93 +153,76 @@ export default function App() {
                   }`}
                 >
                   <Radio className="h-3 w-3" />
-                  {sseState === "LIVE" ? "Live" : sseState}
+                  {sseState === "LIVE"
+                    ? "Live"
+                    : sseState === "AUTH_ERROR"
+                      ? "Key needed"
+                      : "Syncing"}
                 </span>
-
-                <QueueMonitorDialog apiKey={apiKey} />
               </div>
             </div>
 
-            {/* Rounded API Key Bar */}
-            <form
-              onSubmit={handleSaveApiKey}
-              className="flex flex-wrap items-center gap-2"
-            >
-              <div className="relative flex items-center">
-                <KeyRound className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-zinc-400" />
-                <input
-                  type={showKey ? "text" : "password"}
-                  aria-label="Bearer API Key"
-                  value={apiKeyDraft}
-                  onChange={(e) => setApiKeyDraft(e.target.value)}
-                  placeholder="API Key"
-                  className="w-52 rounded-full border border-zinc-200 bg-zinc-50 py-1.5 pl-8 pr-8 font-mono text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-400 focus:bg-white focus:outline-none"
-                />
+            {/* Navigation + Connect Agent */}
+            <div className="flex flex-wrap items-center gap-2">
+              <nav className="flex items-center gap-1 rounded-full border border-zinc-200 bg-zinc-100/80 p-1">
                 <button
                   type="button"
-                  onClick={() => setShowKey((v) => !v)}
-                  aria-label={showKey ? "Hide API key" : "Show API key"}
-                  className="absolute right-2.5 text-zinc-400 hover:text-zinc-700"
-                >
-                  {showKey ? (
-                    <EyeOff className="h-3.5 w-3.5" />
-                  ) : (
-                    <Eye className="h-3.5 w-3.5" />
-                  )}
-                </button>
-              </div>
-              <button
-                type="submit"
-                className="rounded-full bg-zinc-900 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-zinc-800 cursor-pointer"
-              >
-                Connect
-              </button>
-              {apiKey && (
-                <button
-                  type="button"
-                  onClick={handleClearApiKey}
-                  className="rounded-full border border-zinc-200 bg-white px-3 py-1.5 text-xs text-zinc-600 transition hover:bg-zinc-100 cursor-pointer"
-                >
-                  Clear
-                </button>
-              )}
-            </form>
-          </div>
-
-          {/* Pill Navigation */}
-          <nav className="mt-3.5 flex flex-wrap items-center gap-1.5">
-            {TABS.map((tab) => {
-              const Icon = tab.icon;
-              const isActive = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setActiveTab(tab.id)}
+                  onClick={() => setActiveTab("home")}
                   className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition cursor-pointer ${
-                    isActive
+                    activeTab === "home"
                       ? "bg-zinc-900 text-white shadow-xs"
-                      : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950"
+                      : "text-zinc-600 hover:text-zinc-950"
                   }`}
                 >
-                  <Icon className="h-3.5 w-3.5" />
-                  <span>{tab.label}</span>
-                  {(tab.id === "home" || tab.id === "radar") &&
-                    liveEvents.length > 0 && (
-                      <span
-                        className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
-                          isActive
-                            ? "bg-white/20 text-white"
-                            : "bg-emerald-100 text-emerald-700"
-                        }`}
-                      >
-                        {liveEvents.length}
-                      </span>
-                    )}
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>Auto-Track</span>
                 </button>
-              );
-            })}
-          </nav>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("updates")}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition cursor-pointer ${
+                    activeTab === "updates"
+                      ? "bg-zinc-900 text-white shadow-xs"
+                      : "text-zinc-600 hover:text-zinc-950"
+                  }`}
+                >
+                  <Newspaper className="h-3.5 w-3.5" />
+                  <span>Updates</span>
+                  {liveEvents.length > 0 && (
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                        activeTab === "updates"
+                          ? "bg-white/20 text-white"
+                          : "bg-emerald-100 text-emerald-700"
+                      }`}
+                    >
+                      {liveEvents.length}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("system")}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition cursor-pointer ${
+                    activeTab === "system"
+                      ? "bg-zinc-900 text-white shadow-xs"
+                      : "text-zinc-600 hover:text-zinc-950"
+                  }`}
+                >
+                  <Globe className="h-3.5 w-3.5" />
+                  <span>Sources &amp; System</span>
+                </button>
+              </nav>
+
+              <ConnectAgentDialog
+                apiKey={apiKey}
+                onSaveApiKey={handleSaveApiKey}
+                onClearApiKey={handleClearApiKey}
+              />
+            </div>
+          </div>
         </div>
       </header>
 
@@ -278,27 +230,67 @@ export default function App() {
       <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
         {activeTab === "home" && (
           <AutoTrackHome
-            apiKey={apiKey}
+            apiKey={apiKey || "local"}
+            updatesCount={liveEvents.length}
+            onOpenUpdatesTab={() => setActiveTab("updates")}
+            onOpenSourcesTab={() => setActiveTab("system")}
+          />
+        )}
+
+        {activeTab === "updates" && (
+          <UpdatesFeed
+            apiKey={apiKey || "local"}
             liveEvents={liveEvents}
             sseState={sseState}
             sseError={sseError}
             onReconnectSse={handleReconnectSse}
           />
         )}
-        {activeTab === "radar" && (
-          <RadarFeed
-            apiKey={apiKey}
-            liveEvents={liveEvents}
-            sseState={sseState}
-            sseError={sseError}
-            onReconnectSse={handleReconnectSse}
-          />
+
+        {activeTab === "system" && (
+          <div className="space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-semibold text-zinc-950">
+                  Sources &amp; System
+                </h2>
+                <p className="text-xs text-zinc-500">
+                  Manage watched websites, site discovery, and background monitors.
+                </p>
+              </div>
+              <div className="inline-flex items-center gap-1 rounded-full border border-zinc-200 bg-white p-1">
+                <button
+                  type="button"
+                  onClick={() => setSystemSubTab("websites")}
+                  className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition cursor-pointer ${
+                    systemSubTab === "websites"
+                      ? "bg-zinc-900 text-white"
+                      : "text-zinc-600 hover:text-zinc-950"
+                  }`}
+                >
+                  Websites &amp; Monitors
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSystemSubTab("domains")}
+                  className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition cursor-pointer ${
+                    systemSubTab === "domains"
+                      ? "bg-zinc-900 text-white"
+                      : "text-zinc-600 hover:text-zinc-950"
+                  }`}
+                >
+                  Site Explorer
+                </button>
+              </div>
+            </div>
+
+            {systemSubTab === "websites" ? (
+              <SourceHealthConsole apiKey={apiKey || "local"} />
+            ) : (
+              <DomainMapAndProbeInspector apiKey={apiKey || "local"} />
+            )}
+          </div>
         )}
-        {activeTab === "topics" && <TopicsManager apiKey={apiKey} />}
-        {activeTab === "domains" && (
-          <DomainMapAndProbeInspector apiKey={apiKey} />
-        )}
-        {activeTab === "health" && <SourceHealthConsole apiKey={apiKey} />}
       </main>
     </div>
   );

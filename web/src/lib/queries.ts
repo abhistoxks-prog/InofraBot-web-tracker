@@ -30,7 +30,6 @@ export function useTopicsQuery(apiKey: string) {
   return useQuery({
     queryKey: queryKeys.topics(apiKey),
     queryFn: async () => (await listTopics()).items,
-    enabled: Boolean(apiKey),
   });
 }
 
@@ -38,7 +37,6 @@ export function useSourcesQuery(apiKey: string) {
   return useQuery({
     queryKey: queryKeys.sources(apiKey),
     queryFn: async () => (await listSources()).items,
-    enabled: Boolean(apiKey),
   });
 }
 
@@ -46,7 +44,6 @@ export function useDomainsQuery(apiKey: string) {
   return useQuery({
     queryKey: queryKeys.domains(apiKey),
     queryFn: async () => (await listDomains()).items,
-    enabled: Boolean(apiKey),
   });
 }
 
@@ -58,7 +55,7 @@ export function useDomainMapQuery(
   return useQuery({
     queryKey: queryKeys.domainMap(apiKey, domainId),
     queryFn: () => getDomainMap(domainId!),
-    enabled: Boolean(apiKey && domainId),
+    enabled: Boolean(domainId),
     refetchInterval,
   });
 }
@@ -67,7 +64,6 @@ export function usePacksQuery(apiKey: string) {
   return useQuery({
     queryKey: queryKeys.packs(apiKey),
     queryFn: async () => (await listPacks()).items,
-    enabled: Boolean(apiKey),
   });
 }
 
@@ -75,7 +71,6 @@ export function useWebhooksQuery(apiKey: string) {
   return useQuery({
     queryKey: queryKeys.webhooks(apiKey),
     queryFn: async () => (await listWebhooks()).items,
-    enabled: Boolean(apiKey),
   });
 }
 
@@ -83,7 +78,6 @@ export function useAdminDlqQuery(apiKey: string) {
   return useQuery({
     queryKey: queryKeys.adminDlq(apiKey),
     queryFn: () => getAdminDlq(),
-    enabled: Boolean(apiKey),
     retry: false,
   });
 }
@@ -92,7 +86,6 @@ export function useAdminWorkersQuery(apiKey: string) {
   return useQuery({
     queryKey: queryKeys.adminWorkers(apiKey),
     queryFn: async () => (await getAdminWorkers()).workers,
-    enabled: Boolean(apiKey),
     refetchInterval: 15_000,
     retry: false,
   });
@@ -102,7 +95,6 @@ export function useAdminQueuesQuery(apiKey: string) {
   return useQuery({
     queryKey: queryKeys.adminQueues(apiKey),
     queryFn: async () => (await getAdminQueues()).queues,
-    enabled: Boolean(apiKey),
     refetchInterval: 10_000,
     retry: false,
   });
@@ -112,7 +104,6 @@ export function useManagerStatusQuery(apiKey: string) {
   return useQuery({
     queryKey: queryKeys.managerStatus(apiKey),
     queryFn: () => getManagerStatus(),
-    enabled: Boolean(apiKey),
     refetchInterval: 30_000,
     retry: false,
   });

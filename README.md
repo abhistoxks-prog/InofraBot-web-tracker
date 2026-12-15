@@ -23,23 +23,23 @@
 ## Control Plane Preview
 
 <p align="center">
-  <img src="./docs/images/auto-track-dashboard.png" alt="Auto-Track Dashboard and Manager Agent" width="100%" />
+  <img src="./docs/images/auto-track-dashboard.png" alt="Auto-Track Workspace" width="100%" />
   <br />
-  <em><strong>Auto-Track Workspace</strong> — paste a prompt + URL/domain, set a lookback window, and inspect live detections alongside the non-destructive <strong>Manager Agent</strong>.</em>
+  <em><strong>Auto-Track Workspace</strong> — enter what to watch, add one or multiple websites, and manage your tracked topics from one clean screen.</em>
 </p>
 
 <details>
-<summary><strong>More Screenshots</strong> — Semantic Topics, Source Packs &amp; Signed Webhooks</summary>
+<summary><strong>More Screenshots</strong> — Detected Updates Page &amp; Multi-Source Topic Editor</summary>
 <br />
 <p align="center">
-  <img src="./docs/images/topics-create.png" alt="Create Semantic Topic" width="100%" />
+  <img src="./docs/images/updates-feed.png" alt="Detected Updates Feed" width="100%" />
   <br />
-  <em>Create semantic topics with prompts, required/negative keywords, sensitivity presets, and optional Tier-3 rules.</em>
+  <em><strong>Updates Feed</strong> — see every detected page with its website domain, exact timing, heading, and direct link.</em>
 </p>
 <p align="center">
-  <img src="./docs/images/packs-and-webhooks.png" alt="Reusable Source Packs and Signed Webhooks" width="100%" />
+  <img src="./docs/images/topic-detail-modal.png" alt="Topic Detail and Multi-Source Editor" width="100%" />
   <br />
-  <em>Bundle sources/domains into reusable packs and register MultiFernet-encrypted HMAC-SHA256 webhooks.</em>
+  <em><strong>Topic Editor</strong> — click any topic to view its watched websites, edit keywords/settings, or add more sources.</em>
 </p>
 </details>
 

@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AutoTrackHome } from "../AutoTrackHome";
+import { UpdatesFeed } from "../UpdatesFeed";
 
 describe("AutoTrackHome unified Manager Agent flow", () => {
   afterEach(() => {
@@ -80,7 +81,8 @@ describe("AutoTrackHome unified Manager Agent flow", () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={qc}>
-        <AutoTrackHome
+        <AutoTrackHome apiKey="test-key" />
+        <UpdatesFeed
           apiKey="test-key"
           sseState="LIVE"
           sseError={null}
@@ -119,7 +121,7 @@ describe("AutoTrackHome unified Manager Agent flow", () => {
       "https://blog.google/technology/ai/nano-banana-launch"
     );
     await waitFor(() => {
-      expect(screen.getByText(/1 worker\(s\) offline: stream/i)).toBeInTheDocument();
+      expect(screen.getByText(/4 of 5 background monitors are actively watching/i)).toBeInTheDocument();
     });
 
     // 2. Submit unified tracking request -> single POST /v1/track
@@ -130,7 +132,7 @@ describe("AutoTrackHome unified Manager Agent flow", () => {
     fireEvent.change(screen.getByPlaceholderText(/openai\.com/i), {
       target: { value: "https://news.ycombinator.com/" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Past 72h" }));
+    fireEvent.click(screen.getByRole("button", { name: "Last 3 days" }));
     fireEvent.click(screen.getByRole("button", { name: /Start Tracking/i }));
 
     await waitFor(() => {

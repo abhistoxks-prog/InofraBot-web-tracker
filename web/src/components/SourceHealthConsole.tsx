@@ -519,7 +519,7 @@ export function SourceHealthConsole({ apiKey }: SourceHealthConsoleProps) {
         </h2>
         <form
           onSubmit={(e) => void handleCreateSource(e)}
-          className="mt-5 grid gap-3 sm:grid-cols-12"
+          className="mt-5 grid gap-3 md:grid-cols-12"
         >
           <Input
             type="text"
@@ -527,7 +527,7 @@ export function SourceHealthConsole({ apiKey }: SourceHealthConsoleProps) {
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
             placeholder="Source Name"
-            className="py-2.5 sm:col-span-3"
+            className="py-2.5 md:col-span-4"
           />
           <Input
             type="url"
@@ -535,22 +535,25 @@ export function SourceHealthConsole({ apiKey }: SourceHealthConsoleProps) {
             value={newUrl}
             onChange={(e) => setNewUrl(e.target.value)}
             placeholder="https://... or wss://..."
-            className="py-2.5 sm:col-span-3"
+            className="py-2.5 md:col-span-5"
           />
-          <Input
-            type="number"
-            min={0}
-            max={720}
-            value={newLookbackHours}
-            onChange={(e) => setNewLookbackHours(e.target.value)}
-            title="Initial lookback hours (0-720)"
-            placeholder="24h"
-            className="py-2.5 text-center sm:col-span-1"
-          />
+          <label className="flex items-center justify-between gap-2 rounded-2xl border border-zinc-200 bg-zinc-50 px-3.5 py-1.5 text-xs text-zinc-600 md:col-span-3">
+            <span className="whitespace-nowrap">Lookback (hrs)</span>
+            <Input
+              type="number"
+              min={0}
+              max={720}
+              value={newLookbackHours}
+              onChange={(e) => setNewLookbackHours(e.target.value)}
+              title="Initial lookback hours (0-720)"
+              placeholder="24"
+              className="w-16 rounded-xl bg-white px-2 py-1 text-center"
+            />
+          </label>
           <Select
             value={newL1Mode}
             onChange={(e) => setNewL1Mode(e.target.value as L1Mode)}
-            className="w-full py-2.5 sm:col-span-2"
+            className="w-full py-2.5 md:col-span-4"
           >
             <option value="NONE">Auto-Probe (NONE)</option>
             <option value="WEBHOOK">L1 WEBHOOK</option>
@@ -560,7 +563,7 @@ export function SourceHealthConsole({ apiKey }: SourceHealthConsoleProps) {
           <Select
             value={newHint}
             onChange={(e) => setNewHint(e.target.value as TrackingModeHint)}
-            className="w-full py-2.5 sm:col-span-2"
+            className="w-full py-2.5 md:col-span-4"
           >
             <option value="AUTO">AUTO</option>
             <option value="FEED_DISCOVERY">FEED_DISCOVERY</option>
@@ -571,7 +574,7 @@ export function SourceHealthConsole({ apiKey }: SourceHealthConsoleProps) {
             variant="primary"
             size="lg"
             disabled={createBusy}
-            className="sm:col-span-1"
+            className="whitespace-nowrap md:col-span-4"
           >
             {createBusy ? "..." : "Add"}
           </Button>
@@ -588,7 +591,7 @@ export function SourceHealthConsole({ apiKey }: SourceHealthConsoleProps) {
             </h2>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
-            <div className="inline-flex flex-wrap items-center gap-1 rounded-full border border-zinc-200 bg-zinc-100 p-1">
+            <div className="inline-flex max-w-full flex-wrap items-center gap-1 rounded-2xl border border-zinc-200 bg-zinc-100 p-1 sm:rounded-full">
               {(
                 [
                   "ALL",
@@ -842,7 +845,7 @@ export function SourceHealthConsole({ apiKey }: SourceHealthConsoleProps) {
           {(queuesQuery.data ?? []).map((q) => (
             <div
               key={q.stream}
-              className="rounded-2xl border border-zinc-200 bg-zinc-50/70 p-4"
+              className="min-w-0 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-4"
             >
               <div className="flex items-center justify-between gap-2">
                 <div>
@@ -929,7 +932,7 @@ export function SourceHealthConsole({ apiKey }: SourceHealthConsoleProps) {
               return (
                 <div
                   key={stream}
-                  className="rounded-2xl border border-zinc-200 bg-zinc-50/70 p-4"
+                  className="min-w-0 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-4"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div>

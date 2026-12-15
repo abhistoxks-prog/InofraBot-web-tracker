@@ -1,63 +1,56 @@
 import { useEffect, useMemo, useState } from "react";
-import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
 import {
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
-  Clock,
-  ExternalLink,
   Globe,
   History,
   Loader2,
-  Pause,
-  Play,
-  Radio,
-  RefreshCw,
+  Newspaper,
+  Plus,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
-  ThumbsDown,
-  ThumbsUp,
-  Trash2,
+  X,
 } from "lucide-react";
 import {
+  addTopicSubscription,
   ApiError,
-  backfillDomain,
-  backfillSource,
-  deleteTopic,
   getTopic,
-  listEvents,
-  submitEventFeedback,
+  probeSource,
   trackTarget,
-  updateTopic,
-  type SseConnectionState,
+  type Topic,
   type TopicSensitivity,
-  type TopicStatus,
   type TrackingModeHint,
-  type VerifiedMatchEvent,
 } from "../lib/api";
 import {
   queryKeys,
   useDomainsQuery,
+  useManagerStatusQuery,
   useSourcesQuery,
   useTopicsQuery,
 } from "../lib/queries";
-import { isSafeHttpUrl } from "../lib/utils";
-import { ManagerAuditCard } from "./ManagerAuditCard";
-import { Switch } from "./ui/primitives";
+import {
+  extractSiteName,
+  friendlySourceStatus,
+  TopicDetailModal,
+} from "./TopicDetailModal";
+import { Badge, Switch } from "./ui/primitives";
 
 interface AutoTrackHomeProps {
   apiKey: string;
-  liveEvents: VerifiedMatchEvent[];
-  sseState: SseConnectionState;
-  sseError: string | null;
-  onReconnectSse: () => void;
+  updatesCount?: number;
+  onOpenUpdatesTab?: () => void;
+  onOpenSourcesTab?: () => void;
 }
 
 const LOOKBACK_PRESETS = [
-  { label: "Live only", hours: 0 },
-  { label: "Past 24h", hours: 24 },
-  { label: "Past 72h", hours: 72 },
-  { label: "Past 7d", hours: 168 },
+  { label: "New only", hours: 0 },
+  { label: "Last 24h", hours: 24 },
+  { label: "Last 3 days", hours: 72 },
+  { label: "Last 7 days", hours: 168 },
 ];
 
 function splitCsv(val: string): string[] {
@@ -67,26 +60,31 @@ function splitCsv(val: string): string[] {
     .filter(Boolean);
 }
 
-function formatRelativeTime(iso: string): string {
-  const diffSec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
-  if (diffSec < 60) return `${diffSec}s ago`;
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
-  if (diffSec < 86_400) return `${Math.floor(diffSec / 3600)}h ago`;
-  return `${Math.floor(diffSec / 86_400)}d ago`;
+function splitSources(val: string): string[] {
+  return val
+    .split(/[\n,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function normalizeUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  return /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
 }
 
 export function AutoTrackHome({
   apiKey,
-  liveEvents,
-  sseState,
-  sseError,
-  onReconnectSse,
+  updatesCount = 0,
+  onOpenUpdatesTab,
+  onOpenSourcesTab,
 }: AutoTrackHomeProps) {
   const queryClient = useQueryClient();
 
-  // Core minimal inputs
+  // Core inputs
   const [prompt, setPrompt] = useState("");
   const [sourceInput, setSourceInput] = useState("");
+  const [extraSources, setExtraSources] = useState<string[]>([]);
   const [lookbackHours, setLookbackHours] = useState<number>(24);
   const [autoDiscoverDomain, setAutoDiscoverDomain] = useState(false);
 
@@ -98,70 +96,46 @@ export function AutoTrackHome({
   const [sensitivity, setSensitivity] = useState<TopicSensitivity>("balanced");
   const [trackingMode, setTrackingMode] = useState<TrackingModeHint>("AUTO");
 
-  // Automation progress & toast state
+  // UI state
   const [launching, setLaunching] = useState(false);
   const [launchStep, setLaunchStep] = useState<string | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [bannerSuccess, setBannerSuccess] = useState<string | null>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [feedbackSent, setFeedbackSent] = useState<Record<string, "up" | "down">>({});
-  const [filterTopicId, setFilterTopicId] = useState<string>("ALL");
+  const [selectedTopicId, setSelectedTopicId] = useState<string | null>(null);
 
   const topicsQuery = useTopicsQuery(apiKey);
   const sourcesQuery = useSourcesQuery(apiKey);
   const domainsQuery = useDomainsQuery(apiKey);
-
-  const eventsQuery = useQuery({
-    queryKey: ["homeEvents", apiKey],
-    queryFn: async () => (await listEvents({ limit: 60 })).items,
-    enabled: Boolean(apiKey),
-  });
+  const managerQuery = useManagerStatusQuery(apiKey);
 
   const topics = useMemo(() => topicsQuery.data ?? [], [topicsQuery.data]);
   const sources = useMemo(() => sourcesQuery.data ?? [], [sourcesQuery.data]);
   const domains = useMemo(() => domainsQuery.data ?? [], [domainsQuery.data]);
 
-  const sourceById = useMemo(
-    () => new Map(sources.map((s) => [s.id, s])),
-    [sources]
-  );
-  const domainById = useMemo(
-    () => new Map(domains.map((d) => [d.id, d])),
-    [domains]
+  const selectedTopic: Topic | null = useMemo(
+    () => topics.find((t) => t.id === selectedTopicId) ?? null,
+    [topics, selectedTopicId]
   );
 
-  // Fetch linked sources per visible topic so users always see what each topic is tracking
+  // Fetch linked sources per topic so users see how many websites each topic watches
   const topicDetailQueries = useQueries({
-    queries: topics.slice(0, 8).map((t) => ({
+    queries: topics.slice(0, 12).map((t) => ({
       queryKey: ["topicDetail", apiKey, t.id],
       queryFn: () => getTopic(t.id),
-      enabled: Boolean(apiKey),
       staleTime: 15_000,
     })),
   });
 
-  const linksByTopicId = useMemo(() => {
-    const map = new Map<string, string[]>();
-    topics.slice(0, 8).forEach((t, idx) => {
+  const sourceCountByTopicId = useMemo(() => {
+    const map = new Map<string, number>();
+    topics.slice(0, 12).forEach((t, idx) => {
       const subs = topicDetailQueries[idx]?.data?.subscriptions ?? [];
-      const labels: string[] = [];
-      for (const link of subs) {
-        if (link.source_id) {
-          const src = sourceById.get(link.source_id);
-          labels.push(src ? src.canonical_base_url : `source:${link.source_id.slice(0, 6)}`);
-        } else if (link.domain_id) {
-          const dom = domainById.get(link.domain_id);
-          labels.push(dom ? `domain:${dom.root_domain}` : `domain:${link.domain_id.slice(0, 6)}`);
-        } else if (link.pack_id) {
-          labels.push(`pack:${link.pack_id.slice(0, 6)}`);
-        }
-      }
-      map.set(t.id, Array.from(new Set(labels)));
+      map.set(t.id, subs.length);
     });
     return map;
-  }, [topics, topicDetailQueries, sourceById, domainById]);
+  }, [topics, topicDetailQueries]);
 
-  // Auto-poll sources/domains while anything is still PROBING or MAPPING
+  // Auto-poll while websites are still being checked
   const hasInFlightWork = useMemo(
     () =>
       sources.some((s) => s.status === "PROBING") ||
@@ -170,30 +144,24 @@ export function AutoTrackHome({
   );
 
   useEffect(() => {
-    if (!apiKey || !hasInFlightWork) return;
+    if (!hasInFlightWork) return;
     const timer = window.setInterval(() => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.sources(apiKey) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.domains(apiKey) });
-      void queryClient.invalidateQueries({ queryKey: ["homeEvents", apiKey] });
     }, 3000);
     return () => window.clearInterval(timer);
   }, [apiKey, hasInFlightWork, queryClient]);
 
-  const topicNameById = useMemo(
-    () => new Map(topics.map((t) => [t.id, t.name])),
-    [topics]
-  );
+  const addSourceChip = () => {
+    const entries = splitSources(sourceInput);
+    if (entries.length === 0) return;
+    setExtraSources((prev) => Array.from(new Set([...prev, ...entries])));
+    setSourceInput("");
+  };
 
-  const mergedEvents = useMemo(() => {
-    const byId = new Map<string, VerifiedMatchEvent>();
-    for (const ev of liveEvents) byId.set(ev.id, ev);
-    for (const ev of eventsQuery.data ?? []) {
-      if (!byId.has(ev.id)) byId.set(ev.id, ev);
-    }
-    return Array.from(byId.values())
-      .filter((ev) => filterTopicId === "ALL" || ev.topic_id === filterTopicId)
-      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-  }, [liveEvents, eventsQuery.data, filterTopicId]);
+  const removeSourceChip = (target: string) => {
+    setExtraSources((prev) => prev.filter((item) => item !== target));
+  };
 
   const handleAutoTrack = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -201,19 +169,28 @@ export function AutoTrackHome({
     setBannerSuccess(null);
 
     const cleanedPrompt = prompt.trim();
-    const cleanedSource = sourceInput.trim();
-    if (!cleanedPrompt || !cleanedSource) {
-      setBannerError("Enter both what you want to track and a website URL or domain.");
+    const allSources = Array.from(
+      new Set([...extraSources, ...splitSources(sourceInput)])
+    );
+
+    if (!cleanedPrompt || allSources.length === 0) {
+      setBannerError("Please enter what you want to watch and at least one website.");
       return;
     }
 
     const safeLookback = Math.max(0, Math.min(720, Math.round(Number(lookbackHours) || 0)));
     setLaunching(true);
     try {
-      setLaunchStep("Manager planning & launching...");
+      setLaunchStep(
+        allSources.length > 1
+          ? `Setting up ${allSources.length} websites...`
+          : "Setting up your tracker..."
+      );
+
+      const primaryTarget = allSources[0];
       const res = await trackTarget({
         prompt: cleanedPrompt,
-        target: cleanedSource,
+        target: primaryTarget,
         lookback_hours: safeLookback,
         mode: autoDiscoverDomain ? "DOMAIN_MAP" : "AUTO",
         name: customName.trim() || null,
@@ -223,26 +200,41 @@ export function AutoTrackHome({
         tracking_mode_hint: trackingMode,
       });
 
-      setBannerSuccess(
-        `[${res.plan.strategy}] Tracking "${res.topic.name}" on ${res.plan.root_domain} — ${res.plan.reason}`
-      );
+      // Attach any additional websites to the same topic
+      for (const extra of allSources.slice(1)) {
+        const url = normalizeUrl(extra);
+        const probed = await probeSource({
+          url,
+          name: extractSiteName(url),
+          tracking_mode_hint: trackingMode,
+          emit_recent_hours: safeLookback,
+        });
+        await addTopicSubscription(res.topic.id, { source_id: probed.source.id });
+      }
+
+      const siteNames = allSources.map(extractSiteName).join(", ");
+      setBannerSuccess(`Now tracking "${res.topic.name}" across ${siteNames}.`);
 
       setPrompt("");
       setSourceInput("");
+      setExtraSources([]);
       setCustomName("");
       setKeywordsText("");
       setNegativeKeywordsText("");
+
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.topics(apiKey) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.sources(apiKey) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.domains(apiKey) }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.adminQueues(apiKey) }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.managerStatus(apiKey) }),
         queryClient.invalidateQueries({ queryKey: ["homeEvents", apiKey] }),
       ]);
     } catch (err) {
       setBannerError(
-        err instanceof ApiError ? err.detail : err instanceof Error ? err.message : "Failed to start tracking"
+        err instanceof ApiError
+          ? err.detail
+          : err instanceof Error
+            ? err.message
+            : "Could not start tracking"
       );
     } finally {
       setLaunching(false);
@@ -250,113 +242,32 @@ export function AutoTrackHome({
     }
   };
 
-  const handleToggleTopic = async (topicId: string, currentStatus: TopicStatus) => {
-    setBusyId(topicId);
-    try {
-      await updateTopic(topicId, {
-        status: currentStatus === "ACTIVE" ? "PAUSED" : "ACTIVE",
-      });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.topics(apiKey) });
-    } catch (err) {
-      setBannerError(err instanceof ApiError ? err.detail : "Failed to update topic");
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handleDeleteTopic = async (topicId: string) => {
-    setBusyId(topicId);
-    try {
-      await deleteTopic(topicId);
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: queryKeys.topics(apiKey) }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.sources(apiKey) }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.adminQueues(apiKey) }),
-      ]);
-    } catch (err) {
-      setBannerError(err instanceof ApiError ? err.detail : "Failed to delete topic");
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handleBackfillSource = async (sourceId: string, hours: number) => {
-    setBusyId(sourceId);
-    setBannerError(null);
-    try {
-      const h = Math.max(1, hours || 24);
-      await backfillSource(sourceId, h);
-      setBannerSuccess(`Queued past ${h}h detection backfill.`);
-      await queryClient.invalidateQueries({ queryKey: queryKeys.sources(apiKey) });
-    } catch (err) {
-      setBannerError(err instanceof ApiError ? err.detail : "Backfill failed");
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handleBackfillDomain = async (domainId: string, hours: number) => {
-    setBusyId(domainId);
-    setBannerError(null);
-    try {
-      const h = Math.max(1, hours || 24);
-      await backfillDomain(domainId, h);
-      setBannerSuccess(`Queued past ${h}h domain backfill.`);
-      await queryClient.invalidateQueries({ queryKey: queryKeys.domains(apiKey) });
-    } catch (err) {
-      setBannerError(err instanceof ApiError ? err.detail : "Domain backfill failed");
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handleFeedback = async (eventId: string, relevant: boolean) => {
-    try {
-      await submitEventFeedback(eventId, {
-        feedback_type: relevant ? "USEFUL" : "FALSE_ALARM",
-      });
-      setFeedbackSent((prev) => ({ ...prev, [eventId]: relevant ? "up" : "down" }));
-    } catch {
-      // Non-blocking feedback error
-    }
-  };
-
-  if (!apiKey) {
-    return (
-      <div className="mx-auto max-w-xl rounded-3xl border border-zinc-200 bg-white p-10 text-center shadow-sm">
-        <Sparkles className="mx-auto h-8 w-8 text-zinc-400" />
-        <h2 className="mt-4 text-lg font-semibold text-zinc-950">Connect your API key</h2>
-        <p className="mt-2 text-sm text-zinc-500">
-          Paste your Bearer API key in the top bar and click Connect to start automatic tracking.
-        </p>
-      </div>
-    );
-  }
+  const checkingCount = sources.filter((s) => s.status === "PROBING").length;
+  const managerSnap = managerQuery.data;
 
   return (
     <div className="space-y-8">
-      {/* 1. Minimal 1-Step Auto-Track Card */}
+      {/* 1. Main Start Tracking Card */}
       <section className="rounded-3xl border border-zinc-200/90 bg-white p-6 shadow-sm sm:p-8">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-xl font-semibold tracking-tight text-zinc-950">
-              Start Tracking Automatically
+              What do you want to track?
             </h2>
             <p className="mt-1 text-sm text-zinc-500">
-              Enter what to watch and where to watch it. Mapping, 7-layer probing, polling, and
-              alerts run automatically.
+              Describe what matters to you and add one or more websites. We&apos;ll watch them
+              automatically and show updates here.
             </p>
           </div>
           {launching ? (
             <span className="inline-flex items-center gap-2 rounded-full border border-sky-200 bg-sky-50 px-3 py-1 text-xs font-medium text-sky-700">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              {launchStep ?? "Starting automation..."}
+              {launchStep ?? "Setting up..."}
             </span>
           ) : (
-            hasInFlightWork && (
+            checkingCount > 0 && (
               <span className="inline-flex items-center gap-2 rounded-full border border-zinc-200 bg-zinc-50 px-3 py-1 text-xs text-zinc-600">
-                {sources.filter((s) => s.status === "PROBING").length} probing ·{" "}
-                {domains.filter((d) => d.mapping_status !== "MAPPED").length} pending map
+                Checking {checkingCount} website{checkingCount > 1 ? "s" : ""}...
               </span>
             )
           )}
@@ -364,9 +275,9 @@ export function AutoTrackHome({
 
         <form onSubmit={handleAutoTrack} className="mt-6 space-y-4">
           <div className="grid gap-4 md:grid-cols-12">
-            <div className="md:col-span-7">
+            <div className="min-w-0 md:col-span-6">
               <label className="mb-1.5 block text-xs font-medium text-zinc-600">
-                Topic or Prompt
+                What to watch for
               </label>
               <input
                 type="text"
@@ -378,47 +289,85 @@ export function AutoTrackHome({
               />
             </div>
 
-            <div className="md:col-span-5">
+            <div className="min-w-0 md:col-span-6">
               <label className="mb-1.5 block text-xs font-medium text-zinc-600">
-                Source (URL or Domain)
+                Websites to watch (add one or multiple)
               </label>
-              <input
-                type="text"
-                value={sourceInput}
-                onChange={(e) => setSourceInput(e.target.value)}
-                placeholder="e.g. openai.com or https://news.ycombinator.com/"
-                required
-                className="w-full rounded-2xl border border-zinc-200 bg-zinc-50/70 px-4 py-3 text-sm text-zinc-950 placeholder:text-zinc-400 transition focus:border-zinc-400 focus:bg-white focus:outline-none"
-              />
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={sourceInput}
+                  onChange={(e) => setSourceInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && sourceInput.trim() && extraSources.length > 0) {
+                      e.preventDefault();
+                      addSourceChip();
+                    }
+                  }}
+                  placeholder="e.g. openai.com, news.ycombinator.com"
+                  required={extraSources.length === 0}
+                  className="min-w-0 flex-1 rounded-2xl border border-zinc-200 bg-zinc-50/70 px-4 py-3 text-sm text-zinc-950 placeholder:text-zinc-400 transition focus:border-zinc-400 focus:bg-white focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={addSourceChip}
+                  disabled={!sourceInput.trim()}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-2xl border border-zinc-200 bg-white px-3.5 py-2.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-45 cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Add
+                </button>
+              </div>
+              {extraSources.length > 0 && (
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {extraSources.map((src) => (
+                    <span
+                      key={src}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-zinc-100 px-3 py-1 text-xs font-medium text-zinc-800"
+                    >
+                      <Globe className="h-3 w-3 text-zinc-500" />
+                      {extractSiteName(src)}
+                      <button
+                        type="button"
+                        onClick={() => removeSourceChip(src)}
+                        aria-label={`Remove ${src}`}
+                        className="text-zinc-400 hover:text-zinc-700 cursor-pointer"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 
-          {/* Auto-Discovery Control (explicit opt-in via Radix Switch; OFF by default) */}
+          {/* Plain-English Website Scan Toggle */}
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-200 bg-zinc-50/70 px-4 py-2.5">
             <div className="flex items-center gap-3 text-xs text-zinc-600">
               <Switch
                 id="auto-discover-switch"
                 checked={autoDiscoverDomain}
                 onCheckedChange={setAutoDiscoverDomain}
-                aria-label="Auto-discover domain sections"
+                aria-label="Scan entire website automatically"
               />
               <label htmlFor="auto-discover-switch" className="cursor-pointer">
                 <span className="font-medium text-zinc-900">
-                  Auto-discover domain sections
+                  Scan entire website automatically
                 </span>{" "}
                 <span className="text-zinc-500">
-                  (OFF = Manager picks best strategy; ON = force domain sitemap &amp; section mapping)
+                  (Off watches the exact link; On explores the whole site for matching pages)
                 </span>
               </label>
             </div>
           </div>
 
-          {/* Past Detection Lookback Timer + Optional Controls Toggle + Primary CTA */}
+          {/* Past Detection Lookback + More Options + Primary CTA */}
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-600">
                 <History className="h-3.5 w-3.5" />
-                Past detection:
+                Check recent posts:
               </span>
               <div className="inline-flex flex-wrap items-center gap-1 rounded-full border border-zinc-200 bg-zinc-50 p-1">
                 {LOOKBACK_PRESETS.map((preset) => {
@@ -457,10 +406,10 @@ export function AutoTrackHome({
               <button
                 type="button"
                 onClick={() => setShowOptions((v) => !v)}
-                className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-white px-3.5 py-2 text-xs font-medium text-zinc-700 transition hover:border-zinc-300 hover:bg-zinc-50 cursor-pointer"
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-zinc-200 bg-white px-3.5 py-2 text-xs font-medium text-zinc-600 transition hover:border-zinc-300 hover:text-zinc-950 cursor-pointer"
               >
                 <SlidersHorizontal className="h-3.5 w-3.5" />
-                Optional Controls
+                More options
                 {showOptions ? (
                   <ChevronUp className="h-3.5 w-3.5" />
                 ) : (
@@ -471,41 +420,37 @@ export function AutoTrackHome({
               <button
                 type="submit"
                 disabled={launching}
-                className="inline-flex items-center gap-2 rounded-full bg-zinc-900 px-5 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-zinc-800 disabled:opacity-50 cursor-pointer"
+                className="inline-flex items-center gap-2 whitespace-nowrap rounded-full bg-zinc-900 px-5 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-zinc-800 disabled:opacity-50 cursor-pointer"
               >
                 {launching ? (
-                  <>
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    {launchStep ?? "Starting..."}
-                  </>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
-                  <>
-                    <Sparkles className="h-3.5 w-3.5" />
-                    Start Tracking
-                  </>
+                  <Sparkles className="h-3.5 w-3.5" />
                 )}
+                Start Tracking
               </button>
             </div>
           </div>
 
-          {/* Collapsible Optional Controls */}
+          {/* Collapsible More Options */}
           {showOptions && (
-            <div className="grid gap-3 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-4 sm:grid-cols-2 lg:grid-cols-5">
+            <div className="grid gap-3 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-4 sm:grid-cols-2 lg:grid-cols-4">
               <div>
                 <label className="mb-1 block text-[11px] font-medium text-zinc-600">
-                  Short Name (optional)
+                  Topic Name (optional)
                 </label>
                 <input
                   type="text"
                   value={customName}
                   onChange={(e) => setCustomName(e.target.value)}
-                  placeholder="Auto from prompt"
+                  placeholder="Auto-named from prompt"
                   className="w-full rounded-xl border border-zinc-200 bg-white px-3 py-2 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-400 focus:outline-none"
                 />
               </div>
+
               <div>
                 <label className="mb-1 block text-[11px] font-medium text-zinc-600">
-                  Keywords (comma-sep)
+                  Keywords to include
                 </label>
                 <input
                   type="text"
@@ -515,9 +460,10 @@ export function AutoTrackHome({
                   className="w-full rounded-xl border border-zinc-200 bg-white px-3 py-2 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-400 focus:outline-none"
                 />
               </div>
+
               <div>
                 <label className="mb-1 block text-[11px] font-medium text-zinc-600">
-                  Exclude Keywords
+                  Words to ignore
                 </label>
                 <input
                   type="text"
@@ -527,378 +473,221 @@ export function AutoTrackHome({
                   className="w-full rounded-xl border border-zinc-200 bg-white px-3 py-2 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-400 focus:outline-none"
                 />
               </div>
-              <div>
-                <label className="mb-1 block text-[11px] font-medium text-zinc-600">
-                  Sensitivity
-                </label>
-                <select
-                  value={sensitivity}
-                  onChange={(e) => setSensitivity(e.target.value as TopicSensitivity)}
-                  className="w-full rounded-xl border border-zinc-200 bg-white px-3 py-2 text-xs text-zinc-900 focus:border-zinc-400 focus:outline-none"
-                >
-                  <option value="balanced">Balanced</option>
-                  <option value="strict">Strict</option>
-                  <option value="broad">Broad</option>
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-[11px] font-medium text-zinc-600">
-                  Tracking Mode
-                </label>
-                <select
-                  value={trackingMode}
-                  onChange={(e) => setTrackingMode(e.target.value as TrackingModeHint)}
-                  className="w-full rounded-xl border border-zinc-200 bg-white px-3 py-2 text-xs text-zinc-900 focus:border-zinc-400 focus:outline-none"
-                >
-                  <option value="AUTO">Auto-detect</option>
-                  <option value="FEED_DISCOVERY">Feed / Links</option>
-                  <option value="PAGE_DIFF">Page Diff</option>
-                </select>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-zinc-600">
+                    Match strictness
+                  </label>
+                  <select
+                    value={sensitivity}
+                    onChange={(e) => setSensitivity(e.target.value as TopicSensitivity)}
+                    className="w-full rounded-xl border border-zinc-200 bg-white px-2.5 py-2 text-xs text-zinc-900 focus:outline-none"
+                  >
+                    <option value="broad">Broad</option>
+                    <option value="balanced">Balanced</option>
+                    <option value="strict">Strict</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-zinc-600">
+                    Check method
+                  </label>
+                  <select
+                    value={trackingMode}
+                    onChange={(e) => setTrackingMode(e.target.value as TrackingModeHint)}
+                    className="w-full rounded-xl border border-zinc-200 bg-white px-2.5 py-2 text-xs text-zinc-900 focus:outline-none"
+                  >
+                    <option value="AUTO">Automatic</option>
+                    <option value="FEED_DISCOVERY">News Feed</option>
+                    <option value="PAGE_DIFF">Page Changes</option>
+                  </select>
+                </div>
               </div>
             </div>
           )}
 
           {bannerError && (
-            <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-700">
+            <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700">
               {bannerError}
             </div>
           )}
           {bannerSuccess && (
-            <div className="flex items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-800">
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
+            <div className="flex items-start gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-800">
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
               <span>{bannerSuccess}</span>
             </div>
           )}
         </form>
       </section>
 
-      {/* 2. Two-Column Live Workspace: Detections Feed (left) + Pipeline Status (right) */}
+      {/* 2. Two-Column Workspace: Tracked Topics + Recent Updates (left) | Watched Websites & Status (right) */}
       <div className="grid gap-6 lg:grid-cols-12">
-        {/* Live Detections Feed */}
-        <section className="space-y-4 lg:col-span-8">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <h3 className="text-base font-semibold text-zinc-950">Detected Updates</h3>
-              <span className="rounded-full border border-zinc-200 bg-white px-2.5 py-0.5 text-xs font-medium text-zinc-700">
-                {mergedEvents.length}
-              </span>
-              <span
-                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
-                  sseState === "LIVE"
-                    ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                    : "border-zinc-200 bg-zinc-100 text-zinc-600"
-                }`}
-              >
-                <Radio className="h-3 w-3" />
-                {sseState === "LIVE" ? "Live stream" : sseState}
-              </span>
+        <section className="min-w-0 space-y-6 lg:col-span-8">
+          {/* Tracked Topics (Click any topic to view/edit & add multiple websites) */}
+          <div className="rounded-3xl border border-zinc-200/90 bg-white p-6 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-base font-semibold text-zinc-950">
+                  Your Tracked Topics ({topics.length})
+                </h3>
+                <p className="mt-0.5 text-xs text-zinc-500">
+                  Click any topic to view its websites, edit settings, or add more sources.
+                </p>
+              </div>
             </div>
 
-            <div className="flex items-center gap-2">
-              <select
-                aria-label="Filter detections by topic"
-                value={filterTopicId}
-                onChange={(e) => setFilterTopicId(e.target.value)}
-                className="rounded-full border border-zinc-200 bg-white px-3 py-1.5 text-xs text-zinc-700 focus:outline-none"
-              >
-                <option value="ALL">All topics</option>
-                {topics.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name}
-                  </option>
-                ))}
-              </select>
-              {sseState !== "LIVE" && (
-                <button
-                  type="button"
-                  onClick={onReconnectSse}
-                  className="rounded-full border border-zinc-200 bg-white px-3 py-1.5 text-xs text-zinc-700 hover:text-zinc-950 cursor-pointer"
-                >
-                  Reconnect
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => void eventsQuery.refetch()}
-                aria-label="Refresh detections"
-                className="rounded-full border border-zinc-200 bg-white p-1.5 text-zinc-500 hover:text-zinc-900 cursor-pointer"
-              >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${eventsQuery.isFetching ? "animate-spin" : ""}`}
-                />
-              </button>
-            </div>
+            {topics.length === 0 ? (
+              <div className="mt-4 rounded-2xl border border-dashed border-zinc-200 bg-zinc-50/70 px-4 py-6 text-center text-xs text-zinc-500">
+                No topics yet. Add your first topic above to start watching websites.
+              </div>
+            ) : (
+              <div className="mt-4 grid gap-2.5 sm:grid-cols-2">
+                {topics.map((t) => {
+                  const siteCount = sourceCountByTopicId.get(t.id);
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setSelectedTopicId(t.id)}
+                      className="group flex items-center justify-between gap-3 rounded-2xl border border-zinc-200 bg-zinc-50/60 p-4 text-left transition hover:border-zinc-300 hover:bg-white hover:shadow-xs cursor-pointer"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="truncate text-sm font-semibold text-zinc-950">
+                            {t.name}
+                          </span>
+                          <Badge tone={t.status === "ACTIVE" ? "success" : "neutral"}>
+                            {t.status === "ACTIVE" ? "Active" : "Paused"}
+                          </Badge>
+                        </div>
+                        <p className="mt-1 text-xs text-zinc-500">
+                          {siteCount !== undefined
+                            ? `${siteCount} website${siteCount === 1 ? "" : "s"} tracked`
+                            : "Click to view & edit"}
+                        </p>
+                      </div>
+                      <ChevronRight className="h-4 w-4 shrink-0 text-zinc-400 transition group-hover:translate-x-0.5 group-hover:text-zinc-700" />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
-
-          {sseError && (
-            <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-800">
-              {sseError}
-            </div>
-          )}
-
-          {mergedEvents.length === 0 ? (
-            <div className="rounded-3xl border border-zinc-200 bg-white p-10 text-center shadow-xs">
-              <p className="text-sm font-medium text-zinc-800">No detections yet</p>
-              <p className="mt-1 text-xs text-zinc-500">
-                New matches appear here in real time with their page URL as soon as a tracked
-                source publishes or backfills.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {mergedEvents.map((ev) => {
-                const topicName = topicNameById.get(ev.topic_id) ?? "Topic";
-                const fb = feedbackSent[ev.id];
-                return (
-                  <article
-                    key={ev.id}
-                    className="group rounded-2xl border border-zinc-200/90 bg-white p-4 shadow-xs transition hover:border-zinc-300 hover:shadow-sm"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="rounded-full bg-zinc-100 px-2.5 py-0.5 text-[11px] font-medium text-zinc-700">
-                          {topicName}
-                        </span>
-                        <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700">
-                          {ev.event_type.replaceAll("_", " ")}
-                        </span>
-                        <span className="text-[11px] text-zinc-500">
-                          {Math.round(ev.confidence * 100)}% match
-                        </span>
-                      </div>
-                      <span className="inline-flex items-center gap-1 text-[11px] text-zinc-500">
-                        <Clock className="h-3 w-3" />
-                        {formatRelativeTime(ev.created_at)}
-                      </span>
-                    </div>
-
-                    {isSafeHttpUrl(ev.canonical_url) ? (
-                      <a
-                        href={ev.canonical_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="mt-2.5 block text-sm font-semibold text-zinc-950 transition group-hover:text-sky-700"
-                      >
-                        {ev.title || ev.canonical_url}
-                      </a>
-                    ) : (
-                      <span className="mt-2.5 block text-sm font-semibold text-zinc-950">
-                        {ev.title || ev.canonical_url}
-                      </span>
-                    )}
-
-                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                      {isSafeHttpUrl(ev.canonical_url) ? (
-                        <a
-                          href={ev.canonical_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex max-w-full items-center gap-1.5 truncate rounded-full border border-zinc-200 bg-zinc-50 px-3 py-1 font-mono text-[11px] text-sky-700 hover:border-sky-300 hover:bg-sky-50"
-                        >
-                          <ExternalLink className="h-3 w-3 shrink-0" />
-                          <span className="truncate">{ev.canonical_url}</span>
-                        </a>
-                      ) : (
-                        <span className="inline-flex max-w-full items-center gap-1.5 truncate rounded-full border border-zinc-200 bg-zinc-50 px-3 py-1 font-mono text-[11px] text-zinc-500">
-                          <span className="truncate">{ev.canonical_url}</span>
-                        </span>
-                      )}
-
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => void handleFeedback(ev.id, true)}
-                          aria-label="Mark relevant"
-                          className={`rounded-full p-1.5 transition cursor-pointer ${
-                            fb === "up"
-                              ? "bg-emerald-100 text-emerald-700"
-                              : "text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
-                          }`}
-                        >
-                          <ThumbsUp className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleFeedback(ev.id, false)}
-                          aria-label="Mark irrelevant"
-                          className={`rounded-full p-1.5 transition cursor-pointer ${
-                            fb === "down"
-                              ? "bg-rose-100 text-rose-700"
-                              : "text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
-                          }`}
-                        >
-                          <ThumbsDown className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          )}
         </section>
 
-        {/* Live Pipeline Status & Quick Controls */}
-        <aside className="space-y-4 lg:col-span-4">
-          {/* Manager Agent Audit & Daily Digest */}
-          <ManagerAuditCard apiKey={apiKey} />
-
-          {/* Active Topics */}
+        {/* Right Sidebar: Detected Updates Link, System Status & Watched Websites */}
+        <aside className="min-w-0 space-y-4 lg:col-span-4">
+          {onOpenUpdatesTab && (
+            <button
+              type="button"
+              onClick={onOpenUpdatesTab}
+              className="group flex w-full items-center justify-between gap-3 rounded-3xl border border-zinc-200/90 bg-white p-5 text-left shadow-sm transition hover:border-zinc-300 cursor-pointer"
+            >
+              <div className="flex items-center gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-zinc-900 text-white">
+                  <Newspaper className="h-4 w-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-semibold text-zinc-950">Detected Updates</h3>
+                  <p className="text-xs text-zinc-500">
+                    {updatesCount > 0
+                      ? `${updatesCount} new live match${updatesCount === 1 ? "" : "es"}`
+                      : "View all matched pages & timing"}
+                  </p>
+                </div>
+              </div>
+              <ChevronRight className="h-4 w-4 shrink-0 text-zinc-400 transition group-hover:translate-x-0.5 group-hover:text-zinc-700" />
+            </button>
+          )}
+          {/* Plain-English System Status */}
           <div className="rounded-3xl border border-zinc-200/90 bg-white p-5 shadow-sm">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-zinc-950">
-                Active Topics ({topics.length})
-              </h3>
-            </div>
-            <div className="mt-3 space-y-2">
-              {topics.length === 0 ? (
-                <p className="text-xs text-zinc-500">No topics yet.</p>
-              ) : (
-                topics.slice(0, 8).map((t) => {
-                  const linked = linksByTopicId.get(t.id) ?? [];
-                  return (
-                    <div
-                      key={t.id}
-                      className="rounded-2xl border border-zinc-200 bg-zinc-50/70 px-3.5 py-2.5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="truncate text-xs font-medium text-zinc-950">{t.name}</p>
-                          <p className="truncate text-[11px] text-zinc-500">{t.prompt}</p>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1">
-                          <span
-                            className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                              t.status === "ACTIVE"
-                                ? "bg-emerald-100 text-emerald-700"
-                                : "bg-zinc-200 text-zinc-600"
-                            }`}
-                          >
-                            {t.status}
-                          </span>
-                          <button
-                            type="button"
-                            disabled={busyId === t.id}
-                            onClick={() => void handleToggleTopic(t.id, t.status)}
-                            aria-label={t.status === "ACTIVE" ? "Pause topic" : "Resume topic"}
-                            className="rounded-full p-1 text-zinc-500 hover:bg-zinc-200 hover:text-zinc-900 cursor-pointer"
-                          >
-                            {t.status === "ACTIVE" ? (
-                              <Pause className="h-3 w-3" />
-                            ) : (
-                              <Play className="h-3 w-3" />
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyId === t.id}
-                            onClick={() => void handleDeleteTopic(t.id)}
-                            aria-label="Delete topic"
-                            className="rounded-full p-1 text-zinc-500 hover:bg-rose-100 hover:text-rose-700 cursor-pointer"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
-                        </div>
-                      </div>
-                      {linked.length > 0 && (
-                        <div className="mt-2 flex flex-wrap gap-1">
-                          {linked.map((lbl) => (
-                            <span
-                              key={lbl}
-                              className="max-w-full truncate rounded-full border border-zinc-200 bg-white px-2 py-0.5 font-mono text-[10px] text-zinc-600"
-                            >
-                              {lbl}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="h-4 w-4 text-emerald-600" />
+                <h3 className="text-sm font-semibold text-zinc-950">System Status</h3>
+              </div>
+              {managerSnap && (
+                <Badge tone={managerSnap.workers_alive > 0 ? "success" : "warn"}>
+                  {managerSnap.workers_alive > 0 ? "Running" : "Paused"}
+                </Badge>
               )}
             </div>
+            <p className="mt-2 text-xs leading-relaxed text-zinc-500">
+              {managerSnap
+                ? managerSnap.workers_alive > 0
+                  ? `${managerSnap.workers_alive} of ${managerSnap.workers_total} background monitors are actively watching your websites.`
+                  : "Background monitors are currently paused. Start the worker stack to fetch live updates."
+                : "Checking background monitors..."}
+            </p>
+            {onOpenSourcesTab && (
+              <button
+                type="button"
+                onClick={onOpenSourcesTab}
+                className="mt-3 text-xs font-medium text-zinc-700 underline decoration-zinc-300 underline-offset-4 hover:text-zinc-950 cursor-pointer"
+              >
+                Manage all websites &amp; system health →
+              </button>
+            )}
           </div>
 
-          {/* Monitored Sources & Domains (Live Status + 1-click Backfill) */}
+          {/* Watched Websites (Clean Domain Names Only) */}
           <div className="rounded-3xl border border-zinc-200/90 bg-white p-5 shadow-sm">
-            <h3 className="text-sm font-semibold text-zinc-950">
-              Live Pipeline ({sources.length} sources · {domains.length} domains)
-            </h3>
-            <div className="mt-3 space-y-2">
-              {sources.slice(0, 6).map((s) => (
-                <div
-                  key={s.id}
-                  className="rounded-2xl border border-zinc-200 bg-zinc-50/70 px-3.5 py-2.5"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-xs font-medium text-zinc-900">
-                      {s.domain}
-                    </span>
-                    <span
-                      className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                        s.status === "HEALTHY"
-                          ? "bg-emerald-100 text-emerald-700"
-                          : s.status === "PROBING"
-                            ? "bg-sky-100 text-sky-700"
-                            : "bg-amber-100 text-amber-700"
-                      }`}
-                    >
-                      {s.status} · {s.active_method.split("_")[0]}
-                    </span>
-                  </div>
-                  <div className="mt-1.5 flex items-center justify-between gap-2">
-                    <span className="truncate font-mono text-[10px] text-zinc-500">
-                      {s.canonical_base_url}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={busyId === s.id}
-                      onClick={() => void handleBackfillSource(s.id, lookbackHours || 24)}
-                      className="shrink-0 rounded-full border border-zinc-200 bg-white px-2 py-0.5 text-[10px] text-zinc-700 hover:border-zinc-300 hover:text-zinc-950 cursor-pointer"
-                    >
-                      Backfill {lookbackHours || 24}h
-                    </button>
-                  </div>
-                </div>
-              ))}
-
-              {domains
-                .filter((d) => d.mapping_status !== "MAPPED")
-                .slice(0, 3)
-                .map((d) => (
-                  <div
-                    key={d.id}
-                    className="flex items-center justify-between gap-2 rounded-2xl border border-zinc-200 bg-zinc-50/70 px-3.5 py-2.5"
-                  >
-                    <span className="inline-flex items-center gap-1.5 truncate text-xs text-zinc-800">
-                      <Globe className="h-3.5 w-3.5 text-zinc-400" />
-                      {d.root_domain}
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-medium text-sky-700">
-                        {d.mapping_status}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={busyId === d.id}
-                        onClick={() => void handleBackfillDomain(d.id, lookbackHours || 24)}
-                        className="rounded-full border border-zinc-200 bg-white px-2 py-0.5 text-[10px] text-zinc-700 hover:text-zinc-950 cursor-pointer"
-                      >
-                        Backfill
-                      </button>
-                    </div>
-                  </div>
-                ))}
-
-              {sources.length === 0 && domains.length === 0 && (
-                <p className="text-xs text-zinc-500">
-                  Add a topic and source above to start monitoring.
-                </p>
-              )}
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-zinc-950">
+                Watched Websites ({sources.length})
+              </h3>
             </div>
+
+            {sources.length === 0 ? (
+              <p className="mt-3 text-xs text-zinc-500">
+                Websites you add will appear here automatically.
+              </p>
+            ) : (
+              <div className="mt-3 space-y-2">
+                {sources.slice(0, 8).map((s) => {
+                  const st = friendlySourceStatus(s.status);
+                  const siteName = extractSiteName(s.canonical_base_url);
+                  return (
+                    <div
+                      key={s.id}
+                      className="flex items-center justify-between gap-2 rounded-2xl border border-zinc-200 bg-zinc-50/70 px-3 py-2.5"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-semibold text-zinc-900">{siteName}</p>
+                        <p className="truncate text-[11px] text-zinc-500">{s.canonical_base_url}</p>
+                      </div>
+                      <Badge tone={st.tone}>{st.label}</Badge>
+                    </div>
+                  );
+                })}
+                {sources.length > 8 && onOpenSourcesTab && (
+                  <button
+                    type="button"
+                    onClick={onOpenSourcesTab}
+                    className="w-full rounded-2xl border border-zinc-200 bg-zinc-50 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-100 cursor-pointer"
+                  >
+                    View all {sources.length} websites
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </aside>
       </div>
+
+      {/* Topic Detail Modal (View sources, edit topic, add/remove multiple sources) */}
+      <TopicDetailModal
+        key={selectedTopic?.id ?? "none"}
+        topic={selectedTopic}
+        open={Boolean(selectedTopic)}
+        onOpenChange={(open) => {
+          if (!open) setSelectedTopicId(null);
+        }}
+        sources={sources}
+        domains={domains}
+        apiKey={apiKey}
+      />
     </div>
   );
 }

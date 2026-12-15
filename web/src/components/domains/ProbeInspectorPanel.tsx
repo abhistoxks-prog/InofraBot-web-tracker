@@ -153,58 +153,65 @@ export function ProbeInspectorPanel({
 
       <form
         onSubmit={(e) => void handleProbeUrl(e)}
-        className="mt-6 grid gap-3 sm:grid-cols-12"
+        className="mt-6 space-y-3"
       >
-        <Input
-          type="url"
-          required
-          value={probeUrl}
-          onChange={(e) => setProbeUrl(e.target.value)}
-          placeholder="https://news.ycombinator.com/ or feed/page URL"
-          className="py-2.5 text-sm sm:col-span-5"
-        />
-        <Input
-          type="text"
-          value={probeName}
-          onChange={(e) => setProbeName(e.target.value)}
-          placeholder="Optional name"
-          className="py-2.5 text-sm sm:col-span-2"
-        />
-        <Select
-          value={probeModeHint}
-          onChange={(e) =>
-            setProbeModeHint(e.target.value as TrackingModeHint)
-          }
-          className="w-full py-2.5 sm:col-span-2"
-        >
-          <option value="AUTO">AUTO</option>
-          <option value="FEED_DISCOVERY">FEED_DISCOVERY</option>
-          <option value="PAGE_DIFF">PAGE_DIFF</option>
-        </Select>
-        <Input
-          type="number"
-          min={0}
-          max={168}
-          value={emitRecentHours}
-          onChange={(e) => setEmitRecentHours(e.target.value)}
-          title="emit_recent_hours"
-          placeholder="Hours"
-          className="py-2.5 text-center sm:col-span-1"
-        />
-        <Button
-          type="submit"
-          variant="primary"
-          size="lg"
-          disabled={probeBusy || !probeUrl.trim()}
-          className="sm:col-span-2"
-        >
-          {probeBusy ? (
-            <Loader2 className="h-4 w-4 animate-spin" />
-          ) : (
-            <Activity className="h-4 w-4" />
-          )}
-          Run Probe
-        </Button>
+        <div className="grid gap-3 md:grid-cols-12">
+          <Input
+            type="url"
+            required
+            value={probeUrl}
+            onChange={(e) => setProbeUrl(e.target.value)}
+            placeholder="https://news.ycombinator.com/ or feed/page URL"
+            className="py-2.5 text-sm md:col-span-6"
+          />
+          <Input
+            type="text"
+            value={probeName}
+            onChange={(e) => setProbeName(e.target.value)}
+            placeholder="Optional name"
+            className="py-2.5 text-sm md:col-span-3"
+          />
+          <Select
+            value={probeModeHint}
+            onChange={(e) =>
+              setProbeModeHint(e.target.value as TrackingModeHint)
+            }
+            className="w-full py-2.5 md:col-span-3"
+          >
+            <option value="AUTO">AUTO</option>
+            <option value="FEED_DISCOVERY">FEED_DISCOVERY</option>
+            <option value="PAGE_DIFF">PAGE_DIFF</option>
+          </Select>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <label className="flex items-center gap-2 rounded-2xl border border-zinc-200 bg-zinc-50 px-3.5 py-2 text-xs text-zinc-600">
+            <span>Lookback (hrs)</span>
+            <Input
+              type="number"
+              min={0}
+              max={168}
+              value={emitRecentHours}
+              onChange={(e) => setEmitRecentHours(e.target.value)}
+              title="emit_recent_hours"
+              placeholder="24"
+              className="w-16 rounded-xl bg-white px-2 py-1 text-center"
+            />
+          </label>
+          <Button
+            type="submit"
+            variant="primary"
+            size="lg"
+            disabled={probeBusy || !probeUrl.trim()}
+            className="whitespace-nowrap px-5"
+          >
+            {probeBusy ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Activity className="h-4 w-4" />
+            )}
+            Run Probe
+          </Button>
+        </div>
       </form>
 
       {probeError && (
