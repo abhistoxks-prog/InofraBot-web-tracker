@@ -1,0 +1,42 @@
+name: Feature Request
+description: Suggest a new capability, adapter, or improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have an idea to make Inofrabot Web-Tracker smarter or easier to use? Share it below!
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: Describe the use case or limitation you ran into.
+      placeholder: e.g. I want to track updates from a new type of source or integrate with...
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: How would you like this feature to work?
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - New Source Adapter / Site DNA
+        - Local AI / Matching / Learning
+        - API / SDK
+        - Webhooks / Notifications
+        - Web UI
+        - Documentation / Setup
+    validations:
+      required: false
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Add any examples, links, or screenshots that help explain the idea.

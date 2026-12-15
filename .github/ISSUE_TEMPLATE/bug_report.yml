@@ -1,0 +1,58 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in Inofrabot Web-Tracker
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please fill in the details below so we can reproduce and fix it quickly.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear and concise description of the bug.
+      placeholder: e.g. Poller did not emit updates for a site, or webhook returned 422...
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: How can we reproduce this?
+      placeholder: |
+        1. Call `POST /v1/track` with target '...'
+        2. Run `python -m workers.runner all`
+        3. See error in logs...
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected component
+      options:
+        - Probing / Site Detection (L1-L7)
+        - Poller / Scheduling
+        - Local AI Matching / NLI / Learning
+        - Webhooks / SSE Delivery
+        - API / Auth
+        - Web UI
+        - Docker / Setup
+    validations:
+      required: true
+  - type: dropdown
+    id: setup_mode
+    attributes:
+      label: Setup mode
+      options:
+        - Docker (docker-compose)
+        - Local / No-Docker (uvicorn + workers.runner)
+        - Development (start-backend.ps1)
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or error output
+      description: Paste any stack traces or log lines (please remove any API keys or secrets).
+      render: shell
